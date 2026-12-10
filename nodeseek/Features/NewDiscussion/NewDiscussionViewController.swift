@@ -540,11 +540,73 @@ final class NewDiscussionViewController: UIViewController {
             }
         case .link:
             showLinkEditor()
+        case .vpsValue:
+            openVPSValueCalculator()
         case .preview:
             showPreview()
         case .dismissKeyboard:
             hideComposerInput()
         }
+    }
+
+    private func openVPSValueCalculator() {
+        if !linkBar.isHidden {
+            linkBar.isHidden = true
+            scrollView.contentInset.bottom = 0
+        }
+        view.endEditing(true)
+        FloatingAssistantOverlayManager.shared.presentPanel(
+            from: self,
+            initialTab: .vpsCalculator
+        ) { [weak self] snippet in
+            self?.insertFormattedSnippet(snippet) ?? false
+        }
+    }
+
+    /// 在正文当前光标处插入格式化片段（如 VPS 剩余价值明细），自动整理前后空行并同步高亮和草稿。
+    @discardableResult
+    func insertFormattedSnippet(_ snippet: String) -> Bool {
+        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, bodyTextView.isEditable else { return false }
+
+        let currentText = bodyTextView.text ?? ""
+        let nsText = currentText as NSString
+        let rawSelection = bodyTextView.selectedRange
+        let clampedLocation = min(max(rawSelection.location, 0), nsText.length)
+        let clampedLength = min(max(rawSelection.length, 0), nsText.length - clampedLocation)
+        let selection = NSRange(location: clampedLocation, length: clampedLength)
+
+        let before = nsText.substring(to: selection.location)
+        let after = nsText.substring(from: NSMaxRange(selection))
+
+        let leadingNewlines: String
+        if before.isEmpty || before.hasSuffix("\n\n") {
+            leadingNewlines = ""
+        } else if before.hasSuffix("\n") {
+            leadingNewlines = "\n"
+        } else {
+            leadingNewlines = "\n\n"
+        }
+
+        let trailingNewlines: String
+        if after.isEmpty {
+            trailingNewlines = "\n"
+        } else if after.hasPrefix("\n\n") {
+            trailingNewlines = ""
+        } else if after.hasPrefix("\n") {
+            trailingNewlines = "\n"
+        } else {
+            trailingNewlines = "\n\n"
+        }
+
+        let insertion = leadingNewlines + trimmed + trailingNewlines
+        let updated = before + insertion + after
+        let newCaret = (before as NSString).length + (insertion as NSString).length
+        replaceBodyText(with: MarkdownEdit(text: updated, selection: NSRange(location: newCaret, length: 0)))
+        if !bodyTextView.isFirstResponder {
+            bodyDidChange()
+        }
+        return true
     }
 
     /// 表情、格式面板替换的是正文的键盘，所以先把焦点移到正文。
@@ -947,7 +1009,11 @@ extension NewDiscussionViewController: NewDiscussionViewProtocol {
         settingsButton.isUserInteractionEnabled = !hasNoTitle
         titleTextView.isHidden = hasNoTitle
         bodyPlaceholder.text = state.bodyPlaceholder ?? Self.defaultBodyPlaceholder
-        toolbar.setHiddenItems(state.hiddenToolbarItems)
+        var hiddenToolbarItems = state.hiddenToolbarItems
+        if state.fieldTitle != nil {
+            hiddenToolbarItems.insert(.vpsValue)
+        }
+        toolbar.setHiddenItems(hiddenToolbarItems)
         formatPanel.setAllowsQuote(state.allowsQuote)
 
         var publishConfiguration = publishButton.configuration

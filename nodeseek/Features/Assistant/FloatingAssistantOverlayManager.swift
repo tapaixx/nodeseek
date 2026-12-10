@@ -2,8 +2,26 @@ import Combine
 import SwiftUI
 import UIKit
 
+/// 悬浮助手面板顶部模式标签。
+enum FloatingAssistantTab: String, CaseIterable {
+    case aiChat
+    case vpsCalculator
+}
+
+/// 悬浮面板共享的标签与发帖插入回调状态，支持在面板已打开时直接切换模式。
+@MainActor
+final class FloatingAssistantPanelState: ObservableObject {
+    @Published var selectedTab: FloatingAssistantTab = .aiChat
+    @Published var hasComposerInsertTarget = false
+    var composerInsertHandler: ((String) -> Bool)? {
+        didSet {
+            hasComposerInsertTarget = composerInsertHandler != nil
+        }
+    }
+}
+
 /// 全局可拖曳贴边悬浮 AI 助手管理器。
-/// 通过透传宿主视图挂在主窗口上，自动跟随窗口安全区布局，支持随时呼出、状态指示、长按快捷菜单与半屏/全屏悬浮对话面板。
+/// 通过透传宿主视图挂在主窗口上，自动跟随窗口安全区布局，支持随时呼出、状态指示、长按快捷菜单与半屏/全屏悬浮对话/剩余价值计算面板。
 @MainActor
 final class FloatingAssistantOverlayManager: NSObject {
     static let shared = FloatingAssistantOverlayManager()
@@ -11,6 +29,7 @@ final class FloatingAssistantOverlayManager: NSObject {
     private weak var window: UIWindow?
     private let store: AssistantSessionStore
     private let settings: FloatingAssistantSettings
+    private let panelState = FloatingAssistantPanelState()
 
     private var hostView: FloatingAssistantHostView?
     private var floatingContainer: FloatingControlContainerView?
@@ -61,20 +80,46 @@ final class FloatingAssistantOverlayManager: NSObject {
         updateOrbVisibility(animated: false)
     }
 
-    /// 展开半屏/全屏悬浮对话面板（可由悬浮球、详情页按钮或快捷菜单触发）。
-    func presentPanel(from presenter: UIViewController? = nil, quickPrompt: String? = nil) {
-        store.hasUnreadReply = false
+    /// 展开半屏/全屏悬浮助手面板（支持 AI 对话与 VPS 剩余价值计算双模式）。
+    func presentPanel(
+        from presenter: UIViewController? = nil,
+        initialTab: FloatingAssistantTab = .aiChat,
+        quickPrompt: String? = nil,
+        composerInsertHandler: ((String) -> Bool)? = nil
+    ) {
+        let targetTab: FloatingAssistantTab = quickPrompt != nil ? .aiChat : initialTab
+        if targetTab == .aiChat {
+            store.hasUnreadReply = false
+        }
+
+        let host = presenter ?? topMostPresenter()
+        let resolvedInsertHandler: ((String) -> Bool)?
+        if let composerInsertHandler {
+            resolvedInsertHandler = composerInsertHandler
+        } else if let composer = resolveActiveComposer(from: host) {
+            resolvedInsertHandler = { [weak composer] text in
+                composer?.insertFormattedSnippet(text) ?? false
+            }
+        } else {
+            resolvedInsertHandler = nil
+        }
+
+        panelState.selectedTab = targetTab
+        panelState.composerInsertHandler = resolvedInsertHandler
 
         if let existing = presentedSheetController, existing.presentingViewController != nil {
             store.isPanelPresented = true
             updateOrbVisibility(animated: true)
+            if targetTab == .vpsCalculator, resolvedInsertHandler != nil {
+                existing.expandToLargeDetent()
+            }
             if let quickPrompt {
                 triggerQuickPromptIfReady(quickPrompt)
             }
             return
         }
 
-        guard let host = presenter ?? topMostPresenter() else {
+        guard let host else {
             store.isPanelPresented = false
             updateOrbVisibility(animated: false)
             return
@@ -86,6 +131,7 @@ final class FloatingAssistantOverlayManager: NSObject {
         var hostingRef: AssistantPanelHostingController<AssistantPanelView>?
         let rootView = AssistantPanelView(
             store: store,
+            panelState: panelState,
             onDismiss: { [weak self] in
                 self?.dismissPanel()
             },
@@ -100,8 +146,8 @@ final class FloatingAssistantOverlayManager: NSObject {
         hosting.modalPresentationStyle = .pageSheet
         if let sheet = hosting.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
-            sheet.selectedDetentIdentifier = .medium
-            // 半屏态下不压暗后面的帖子内容，真正实现边看帖子边与悬浮助手对话。
+            // 从发帖页打开剩余价值计算器时直接展开大屏，浏览帖子时默认半屏且不压暗底层内容。
+            sheet.selectedDetentIdentifier = (targetTab == .vpsCalculator && resolvedInsertHandler != nil) ? .large : .medium
             sheet.largestUndimmedDetentIdentifier = .medium
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
@@ -130,6 +176,7 @@ final class FloatingAssistantOverlayManager: NSObject {
 
     private func handlePanelDismissed() {
         presentedSheetController = nil
+        panelState.composerInsertHandler = nil
         store.isPanelPresented = false
         isKeyboardVisible = false
         updateOrbVisibility(animated: true)
@@ -370,6 +417,20 @@ final class FloatingAssistantOverlayManager: NSObject {
         }
         return controller
     }
+
+    private func resolveActiveComposer(from controller: UIViewController?) -> NewDiscussionViewController? {
+        guard let controller else { return nil }
+        if let composer = controller as? NewDiscussionViewController {
+            return composer
+        }
+        if let nav = controller as? UINavigationController {
+            return resolveActiveComposer(from: nav.topViewController)
+        }
+        if let tab = controller as? UITabBarController {
+            return resolveActiveComposer(from: tab.selectedViewController)
+        }
+        return nil
+    }
 }
 
 extension FloatingAssistantOverlayManager: UIContextMenuInteractionDelegate {
@@ -380,6 +441,13 @@ extension FloatingAssistantOverlayManager: UIContextMenuInteractionDelegate {
         UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self else { return nil }
             var actions: [UIMenuElement] = []
+
+            actions.append(UIAction(
+                title: "剩余价值计算器",
+                image: UIImage(systemName: "yensign.circle")
+            ) { [weak self] _ in
+                self?.presentPanel(initialTab: .vpsCalculator)
+            })
 
             if self.store.currentPageContext?.kind == .post {
                 actions.append(UIAction(

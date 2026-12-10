@@ -5,7 +5,7 @@
 
 import UIKit
 
-/// 键盘上方的悬浮工具条：[文字 表情 Aa] 输入方式切换、图片、链接 ｜ 预览 ｜ 收起键盘。
+/// 键盘上方的悬浮工具条：[文字 表情 Aa] 输入方式切换、图片、链接、剩余价值计算器 ｜ 预览 ｜ 收起键盘。
 final class NewDiscussionToolbarView: UIView {
     enum Item: CaseIterable {
         case keyboard
@@ -13,6 +13,7 @@ final class NewDiscussionToolbarView: UIView {
         case sticker
         case format
         case link
+        case vpsValue
         case preview
         case dismissKeyboard
 
@@ -25,6 +26,7 @@ final class NewDiscussionToolbarView: UIView {
             case .sticker: return "face.smiling"
             case .format: return "textformat"
             case .link: return "link"
+            case .vpsValue: return "yensign.circle"
             case .preview: return "eye"
             case .dismissKeyboard: return "keyboard.chevron.compact.down"
             }
@@ -37,6 +39,7 @@ final class NewDiscussionToolbarView: UIView {
             case .sticker: return "表情"
             case .format: return "格式"
             case .link: return "插入链接"
+            case .vpsValue: return "剩余价值计算器"
             case .preview: return "预览"
             case .dismissKeyboard: return "收起键盘"
             }
@@ -97,8 +100,8 @@ final class NewDiscussionToolbarView: UIView {
         modes.layer.cornerRadius = 20
         modes.layer.cornerCurve = .continuous
 
-        // 图片、链接是一次性插入的动作，不改变输入方式。
-        let inserts = UIStackView(arrangedSubviews: [Item.photo, .link].map(makeButton))
+        // 图片、链接、剩余价值计算器是一次性插入动作，不改变输入方式。
+        let inserts = UIStackView(arrangedSubviews: [Item.photo, .link, .vpsValue].map(makeButton))
         inserts.spacing = 0
 
         let divider = UIView()
@@ -112,7 +115,7 @@ final class NewDiscussionToolbarView: UIView {
 
         let row = UIStackView(arrangedSubviews: [modes, inserts, spacer, makePreviewButton(), divider, makeButton(.dismissKeyboard)])
         row.alignment = .center
-        row.spacing = 8
+        row.spacing = 4
         row.translatesAutoresizingMaskIntoConstraints = false
         capsule.contentView.addSubview(row)
 
@@ -158,7 +161,7 @@ final class NewDiscussionToolbarView: UIView {
         }
         configuration.image = UIImage(systemName: item.symbolName, withConfiguration: symbolConfiguration)
         configuration.cornerStyle = .capsule
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 6, bottom: 8, trailing: 6)
 
         let button = UIButton(configuration: configuration)
         // 选中态用 .label 反色，深浅模式下自动是黑底白字 / 白底黑字。
@@ -170,7 +173,7 @@ final class NewDiscussionToolbarView: UIView {
         }
         button.accessibilityLabel = item.accessibilityLabel
         button.addAction(UIAction { [weak self] _ in self?.onTap?(item) }, for: .touchUpInside)
-        button.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        button.widthAnchor.constraint(equalToConstant: 36).isActive = true
         button.heightAnchor.constraint(equalToConstant: 36).isActive = true
         buttons[item] = button
         return button

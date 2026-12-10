@@ -54,6 +54,7 @@ struct ChatAssistantContext: Identifiable {
 struct ChatAssistantView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var store: AssistantSessionStore
+    @StateObject private var panelState = FloatingAssistantPanelState()
 
     init(messages: [ChatAssistantMessage], canDraft: Bool, isPost: Bool = false,
          configuration: ChatAssistantAPIConfiguration? = ChatAssistantAPIStore.load(),
@@ -92,7 +93,7 @@ struct ChatAssistantView: View {
     }
 
     var body: some View {
-        AssistantPanelView(store: store) {
+        AssistantPanelView(store: store, panelState: panelState) {
             dismiss()
         }
         .onDisappear {

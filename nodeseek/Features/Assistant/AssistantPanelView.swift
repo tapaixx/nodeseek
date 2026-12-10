@@ -1,11 +1,24 @@
 import SwiftUI
 import UIKit
 
-/// 新版悬浮 AI 助手对话面板（支持跨帖子上下文、流式回复、多会话管理、单层直达设置与暗黑模式）。
+/// 新版悬浮 AI 助手对话与 VPS 剩余价值计算面板（支持跨帖子上下文、流式回复、多会话管理、剩余价值一键识别与暗黑模式）。
 struct AssistantPanelView: View {
     @ObservedObject var store: AssistantSessionStore
+    @ObservedObject var panelState: FloatingAssistantPanelState
     let onDismiss: () -> Void
     var onRequestExpand: (() -> Void)? = nil
+
+    init(
+        store: AssistantSessionStore,
+        panelState: FloatingAssistantPanelState? = nil,
+        onDismiss: @escaping () -> Void,
+        onRequestExpand: (() -> Void)? = nil
+    ) {
+        self.store = store
+        self.panelState = panelState ?? FloatingAssistantPanelState()
+        self.onDismiss = onDismiss
+        self.onRequestExpand = onRequestExpand
+    }
 
     @State private var inputText = ""
     @State private var showingSessions = false
@@ -14,6 +27,7 @@ struct AssistantPanelView: View {
     @State private var confirmingExternalPrompt: String?
     @State private var copiedTurnID: UUID?
     @State private var toastMessage: String?
+    @State private var hasMountedCalculator = false
     @State private var pointOffset = AppTextSizeSettings.shared.pointOffset
     @FocusState private var isInputFocused: Bool
 
@@ -30,12 +44,50 @@ struct AssistantPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
+            modeTabBar
             Divider().opacity(0.6)
-            conversationArea
-            Divider().opacity(0.6)
-            composerSection
+
+            ZStack {
+                VStack(spacing: 0) {
+                    conversationArea
+                    Divider().opacity(0.6)
+                    composerSection
+                }
+                .opacity(panelState.selectedTab == .aiChat ? 1 : 0)
+                .allowsHitTesting(panelState.selectedTab == .aiChat)
+                .accessibilityHidden(panelState.selectedTab != .aiChat)
+
+                if hasMountedCalculator || panelState.selectedTab == .vpsCalculator {
+                    VPSValueCalculatorView(
+                        sessionStore: store,
+                        rateStore: VPSExchangeRateStore.shared,
+                        pointOffset: pointOffset,
+                        onInsertToComposer: panelState.hasComposerInsertTarget ? { text in
+                            panelState.composerInsertHandler?(text) ?? false
+                        } : nil,
+                        onRequestExpand: onRequestExpand,
+                        onDismiss: onDismiss
+                    )
+                    .opacity(panelState.selectedTab == .vpsCalculator ? 1 : 0)
+                    .allowsHitTesting(panelState.selectedTab == .vpsCalculator)
+                    .accessibilityHidden(panelState.selectedTab != .vpsCalculator)
+                }
+            }
         }
         .background(Color(UIColor.systemBackground).ignoresSafeArea())
+        .onAppear {
+            if panelState.selectedTab == .vpsCalculator {
+                hasMountedCalculator = true
+            }
+        }
+        .onChange(of: panelState.selectedTab) { tab in
+            if tab == .vpsCalculator {
+                isInputFocused = false
+                hasMountedCalculator = true
+            } else {
+                store.hasUnreadReply = false
+            }
+        }
         .overlay(alignment: .top) {
             if let toastMessage {
                 Text(toastMessage)
@@ -96,57 +148,74 @@ struct AssistantPanelView: View {
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            Button {
-                isInputFocused = false
-                showingSessions = true
-            } label: {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.fixed(size: 15, weight: .medium))
-                    .foregroundColor(.primary)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
-            }
-            .accessibilityLabel(ChatAssistantText.text("historySessions"))
+            if panelState.selectedTab == .aiChat {
+                Button {
+                    isInputFocused = false
+                    showingSessions = true
+                } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.fixed(size: 15, weight: .medium))
+                        .foregroundColor(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
+                }
+                .accessibilityLabel(ChatAssistantText.text("historySessions"))
 
-            Button {
-                isInputFocused = false
-                store.startNewSession()
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.fixed(size: 15, weight: .medium))
-                    .foregroundColor(.primary)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
-            }
-            .accessibilityLabel(ChatAssistantText.text("newConversation"))
+                Button {
+                    isInputFocused = false
+                    store.startNewSession()
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.fixed(size: 15, weight: .medium))
+                        .foregroundColor(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
+                }
+                .accessibilityLabel(ChatAssistantText.text("newConversation"))
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            Button {
-                isInputFocused = false
-                showingSettings = true
-            } label: {
-                VStack(spacing: 2) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "sparkles")
-                            .font(.fixed(size: 13, weight: .semibold))
-                        Text(ChatAssistantText.text("title"))
-                            .font(.app(basePointSize: 15, weight: .semibold, pointOffset: pointOffset))
+                Button {
+                    isInputFocused = false
+                    showingSettings = true
+                } label: {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sparkles")
+                                .font(.fixed(size: 13, weight: .semibold))
+                            Text(ChatAssistantText.text("title"))
+                                .font(.app(basePointSize: 15, weight: .semibold, pointOffset: pointOffset))
+                        }
+                        .foregroundColor(.primary)
+
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(store.isReadyToSend ? Color.green : Color.orange)
+                                .frame(width: 6, height: 6)
+                            Text(providerStatusText)
+                                .font(.app(basePointSize: 11, pointOffset: pointOffset))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
                     }
-                    .foregroundColor(.primary)
-
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(store.isReadyToSend ? Color.green : Color.orange)
-                            .frame(width: 6, height: 6)
-                        Text(providerStatusText)
+                }
+                .accessibilityIdentifier("assistant-provider-status-button")
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "yensign.circle.fill")
+                        .font(.fixed(size: 18, weight: .semibold))
+                        .foregroundColor(.primary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("VPS 剩余价值计算器")
+                            .font(.app(basePointSize: 15, weight: .semibold, pointOffset: pointOffset))
+                            .foregroundColor(.primary)
+                        Text("对齐 vps.ss 算法 · 一键复制 NS 格式")
                             .font(.app(basePointSize: 11, pointOffset: pointOffset))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
                 }
             }
-            .accessibilityIdentifier("assistant-provider-status-button")
 
             Spacer(minLength: 4)
 
@@ -165,7 +234,63 @@ struct AssistantPanelView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
+    }
+
+    private var modeTabBar: some View {
+        HStack(spacing: 4) {
+            modeTabButton(
+                tab: .aiChat,
+                title: ChatAssistantText.text("title"),
+                symbol: "sparkles",
+                accessibilityID: "assistant-tab-ai-chat"
+            )
+            modeTabButton(
+                tab: .vpsCalculator,
+                title: "剩余价值",
+                symbol: "yensign.circle",
+                accessibilityID: "assistant-tab-vps-calculator"
+            )
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Color(UIColor.secondarySystemBackground))
+        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+    }
+
+    private func modeTabButton(
+        tab: FloatingAssistantTab,
+        title: String,
+        symbol: String,
+        accessibilityID: String
+    ) -> some View {
+        let selected = panelState.selectedTab == tab
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                panelState.selectedTab = tab
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.fixed(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.app(basePointSize: 13, weight: selected ? .semibold : .medium, pointOffset: pointOffset))
+                    .lineLimit(1)
+            }
+            .foregroundColor(selected ? .primary : .secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color(UIColor.systemBackground) : Color.clear)
+                    .shadow(color: selected ? Color.black.opacity(0.08) : .clear, radius: 2, y: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityID)
     }
 
     private var providerStatusText: String {
