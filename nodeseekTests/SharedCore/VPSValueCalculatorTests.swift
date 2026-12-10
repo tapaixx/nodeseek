@@ -64,6 +64,7 @@ struct VPSValueCalculatorTests {
         #expect(card.contains("实付卖家: ¥ 1,849.69"))
         #expect(card.contains("卖家溢价: +¥ 1,500.00"))
         #expect(card.contains("综合日均: ¥4.817 / 天"))
+        #expect(!card.contains("NS Connect"))
     }
 
     @Test func supportsByPremiumModeAndExtraFees() {
@@ -189,5 +190,88 @@ struct VPSValueCalculatorTests {
         #expect(parsed3.cycle == .annual)
         #expect(parsed3.premiumCNY == 0)
         #expect(parsed3.expiryDate.map { VPSValueFormatter.formatDate($0, timeZone: Self.utcTimeZone) } == "2027-06-01")
+
+        // 复杂干扰项：余额、剩余价值、Push 费、购买日期与相对日期
+        let post4 = """
+        [出] ClawCloud HK 2C4G 500G
+        2025-12-01 购入，账户余额 $10，续费 36.9u/年，明年3月15日到期，剩余价值 220r，push费 15r，明盘 280r
+        """
+        let parsed4 = VPSPostTextParser.parse(text: post4, referenceDate: refDate, calendar: Self.utcCalendar)
+        #expect(parsed4.currency == .usd)
+        #expect(parsed4.renewAmount == 36.9)
+        #expect(parsed4.cycle == .annual)
+        #expect(parsed4.askingPriceCNY == 280)
+        #expect(parsed4.pushFeeCNY == 15)
+        #expect(parsed4.expiryDate.map { VPSValueFormatter.formatDate($0, timeZone: Self.utcTimeZone) } == "2027-03-15")
+        #expect(parsed4.note == "ClawCloud HK 2C4G 500G")
+
+        // 无年份月日与剩余天数识别
+        let post5 = "续费 $29.9/年，12月22日到期，包push，剩余价值-20出"
+        let parsed5 = VPSPostTextParser.parse(text: post5, referenceDate: refDate, calendar: Self.utcCalendar)
+        #expect(parsed5.expiryDate.map { VPSValueFormatter.formatDate($0, timeZone: Self.utcTimeZone) } == "2026-12-22")
+        #expect(parsed5.pushFeeCNY == 0)
+        #expect(parsed5.premiumCNY == -20)
+        #expect(parsed5.askingPriceCNY == nil)
+
+        let post6 = "季付 9.9 刀，还剩 60 天，明盘 120"
+        let parsed6 = VPSPostTextParser.parse(text: post6, referenceDate: refDate, calendar: Self.utcCalendar)
+        #expect(parsed6.expiryDate.map { VPSValueFormatter.formatDate($0, timeZone: Self.utcTimeZone) } == "2027-02-01")
+    }
+
+    @Test func parsesAIJSONResponseAndMergesWithLocalFallback() {
+        let refDate = Self.makeDate(2026, 12, 3)
+        let prompt = VPSPostAIParser.buildPrompt(
+            postText: "出瓦工鸡，明年3月到期",
+            referenceDate: refDate,
+            timeZone: Self.utcTimeZone
+        )
+        #expect(prompt.system.contains("2026-12-03"))
+        #expect(prompt.user.contains("出瓦工鸡"))
+
+        let rawAI = """
+        <think>
+        分析：续费是 36.9 美元年付，溢价 80 元，没有明盘总价。
+        </think>
+        ```json
+        {
+          "renewAmount": "36.90",
+          "currency": "刀",
+          "cycle": "年付",
+          "expiryDate": null,
+          "askingPriceCNY": null,
+          "premiumCNY": 80,
+          "pushFeeCNY": 10,
+          "note": "搬瓦工 DC6"
+        }
+        ```
+        """
+        let aiParsed = VPSPostAIParser.parseAIResponse(rawAI, calendar: Self.utcCalendar)
+        #expect(aiParsed != nil)
+        #expect(aiParsed?.renewAmount == 36.9)
+        #expect(aiParsed?.currency == .usd)
+        #expect(aiParsed?.cycle == .annual)
+        #expect(aiParsed?.premiumCNY == 80)
+        #expect(aiParsed?.askingPriceCNY == nil)
+        #expect(aiParsed?.pushFeeCNY == 10)
+        #expect(aiParsed?.note == "搬瓦工 DC6")
+
+        // 本地补齐 AI 未返回的 expiryDate，且本地误判的 askingPriceCNY 不覆盖 AI 的 premiumCNY
+        let local = ParsedVPSPostInfo(
+            renewAmount: 49.9,
+            currency: .usd,
+            cycle: .annual,
+            expiryDate: Self.makeDate(2027, 8, 18),
+            askingPriceCNY: 300,
+            premiumCNY: nil,
+            pushFeeCNY: nil,
+            note: "旧备注"
+        )
+        let merged = VPSPostAIParser.merge(ai: aiParsed, local: local)
+        #expect(merged.renewAmount == 36.9)
+        #expect(merged.expiryDate == Self.makeDate(2027, 8, 18))
+        #expect(merged.askingPriceCNY == nil)
+        #expect(merged.premiumCNY == 80)
+        #expect(merged.pushFeeCNY == 10)
+        #expect(merged.note == "搬瓦工 DC6")
     }
 }

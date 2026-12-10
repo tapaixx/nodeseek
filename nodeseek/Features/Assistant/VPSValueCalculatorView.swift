@@ -27,6 +27,10 @@ struct VPSValueCalculatorView: View {
     @State private var exportFormat: VPSExportFormat = .vpsSSCard
     @State private var showExportPreview = false
     @State private var toastMessage: String?
+    @State private var isExtractingWithAI = false
+    @State private var aiExtractTask: Task<Void, Never>?
+    @State private var pendingAIConsentContext: AssistantContextSnapshot?
+    @State private var lastAutoFilledNote: String?
     @FocusState private var focusedField: InputField?
 
     private enum InputField: Hashable {
@@ -106,6 +110,11 @@ struct VPSValueCalculatorView: View {
             syncRateTextFromStore(force: exchangeRateText.isEmpty)
             rateStore.refreshIfNeeded()
         }
+        .onDisappear {
+            aiExtractTask?.cancel()
+            aiExtractTask = nil
+            isExtractingWithAI = false
+        }
         .onChange(of: currency) { _ in
             didManuallyEditRate = false
             syncRateTextFromStore(force: true)
@@ -120,13 +129,39 @@ struct VPSValueCalculatorView: View {
                 onRequestExpand?()
             }
         }
+        .alert(
+            ChatAssistantText.text("externalConfirm"),
+            isPresented: Binding(
+                get: { pendingAIConsentContext != nil },
+                set: { if !$0 { pendingAIConsentContext = nil } }
+            )
+        ) {
+            Button("仅本地识别", role: .cancel) {
+                if let context = pendingAIConsentContext {
+                    pendingAIConsentContext = nil
+                    extractLocallyFromCurrentPost(context)
+                }
+            }
+            Button(ChatAssistantText.text("confirmAndSend")) {
+                if let context = pendingAIConsentContext {
+                    pendingAIConsentContext = nil
+                    sessionStore.confirmExternalEndpointConsent()
+                    startAIExtraction(for: context)
+                }
+            }
+        } message: {
+            if let endpoint = sessionStore.apiConfiguration?.endpoint.absoluteString {
+                Text(String(format: ChatAssistantText.text("externalChatConfirmBody"), locale: .current, endpoint))
+            }
+        }
     }
 
     // MARK: - 看帖自动识别条
 
     private func postExtractBanner(_ context: AssistantContextSnapshot) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "wand.and.stars")
+        let canUseAI = sessionStore.isReadyToSend
+        return HStack(spacing: 10) {
+            Image(systemName: canUseAI ? "sparkles" : "wand.and.stars")
                 .font(.fixed(size: 14, weight: .semibold))
                 .foregroundColor(.primary)
                 .frame(width: 30, height: 30)
@@ -137,23 +172,49 @@ struct VPSValueCalculatorView: View {
                     .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
                     .foregroundColor(.primary)
                     .lineLimit(1)
-                Text("自动识别帖子中的续费价、周期、到期日和明盘价")
-                    .font(.app(basePointSize: 11, pointOffset: pointOffset))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+                Text(
+                    isExtractingWithAI
+                        ? "正在通过 AI 分析帖子中的续费、到期日与溢价…"
+                        : (canUseAI ? "结合 AI 与本地规则提取续费价、周期、到期日和明盘价" : "本地规则识别 · 配置 AI 助手后识别更精准")
+                )
+                .font(.app(basePointSize: 11, pointOffset: pointOffset))
+                .foregroundColor(.secondary)
+                .lineLimit(1)
             }
 
             Spacer(minLength: 4)
 
-            Button("一键识别") {
+            Button {
                 focusedField = nil
-                extractFromCurrentPost(context)
+                if isExtractingWithAI {
+                    aiExtractTask?.cancel()
+                    aiExtractTask = nil
+                    isExtractingWithAI = false
+                } else {
+                    extractFromCurrentPost(context)
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if isExtractingWithAI {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(Color(UIColor.systemBackground))
+                        Text("识别中")
+                    } else {
+                        if canUseAI {
+                            Image(systemName: "sparkles")
+                                .font(.fixed(size: 11, weight: .semibold))
+                        }
+                        Text(canUseAI ? "AI 识别" : "一键识别")
+                    }
+                }
+                .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
+                .foregroundColor(Color(UIColor.systemBackground))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.primary))
             }
-            .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
-            .foregroundColor(Color(UIColor.systemBackground))
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Color.primary))
+            .buttonStyle(.plain)
             .accessibilityIdentifier("vps-calc-extract-post-button")
         }
         .padding(10)
@@ -767,9 +828,70 @@ struct VPSValueCalculatorView: View {
         exchangeRateText = VPSValueFormatter.formatPlainNumber(rate, decimals: decimals)
     }
 
+    private func buildPostExtractSourceText(_ context: AssistantContextSnapshot) -> String {
+        ([context.title] + context.messages.prefix(4).map(\.text)).joined(separator: "\n")
+    }
+
     private func extractFromCurrentPost(_ context: AssistantContextSnapshot) {
-        let combined = ([context.title] + context.messages.prefix(3).map(\.text)).joined(separator: "\n")
-        let parsed = VPSPostTextParser.parse(text: combined, referenceDate: tradeDate)
+        guard sessionStore.isReadyToSend else {
+            extractLocallyFromCurrentPost(context)
+            return
+        }
+        if sessionStore.needsExternalConsent {
+            pendingAIConsentContext = context
+            return
+        }
+        startAIExtraction(for: context)
+    }
+
+    private func extractLocallyFromCurrentPost(_ context: AssistantContextSnapshot) {
+        let combined = buildPostExtractSourceText(context)
+        let local = VPSPostTextParser.parse(text: combined, referenceDate: tradeDate)
+        applyParsedPostInfo(local, sourcePrefix: "已识别")
+    }
+
+    private func startAIExtraction(for context: AssistantContextSnapshot) {
+        aiExtractTask?.cancel()
+        let combined = buildPostExtractSourceText(context)
+        let referenceDate = tradeDate
+        let localFallback = VPSPostTextParser.parse(text: combined, referenceDate: referenceDate)
+        let prompt = VPSPostAIParser.buildPrompt(postText: combined, referenceDate: referenceDate)
+
+        isExtractingWithAI = true
+        aiExtractTask = Task { @MainActor in
+            defer {
+                isExtractingWithAI = false
+                aiExtractTask = nil
+            }
+            do {
+                let rawReply = try await sessionStore.runOneShotCompletion(
+                    systemPrompt: prompt.system,
+                    userPrompt: prompt.user,
+                    maxTokens: 360
+                )
+                try Task.checkCancellation()
+                let aiParsed = VPSPostAIParser.parseAIResponse(rawReply)
+                if let aiParsed, aiParsed.hasAnyField {
+                    let merged = VPSPostAIParser.merge(ai: aiParsed, local: localFallback)
+                    applyParsedPostInfo(merged, sourcePrefix: "AI 已识别")
+                } else if localFallback.hasAnyField {
+                    applyParsedPostInfo(localFallback, sourcePrefix: "AI 未命中，本地已识别")
+                } else {
+                    showToast("未在当前帖子中识别到明确价格或到期日")
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if localFallback.hasAnyField {
+                    applyParsedPostInfo(localFallback, sourcePrefix: "AI 暂不可用，本地已识别")
+                } else {
+                    showToast("识别失败，未找到明确价格或到期日")
+                }
+            }
+        }
+    }
+
+    private func applyParsedPostInfo(_ parsed: ParsedVPSPostInfo, sourcePrefix: String) {
         guard parsed.hasAnyField else {
             showToast("未在当前帖子中识别到明确价格或到期日")
             return
@@ -796,14 +918,30 @@ struct VPSValueCalculatorView: View {
         if let asking = parsed.askingPriceCNY {
             mode = .byAskingPrice
             askingPriceText = VPSValueFormatter.formatPlainNumber(asking, decimals: 2)
+            premiumText = ""
             matched.append("明盘价")
         } else if let premium = parsed.premiumCNY {
             mode = .byPremium
             premiumText = VPSValueFormatter.formatPlainNumber(premium, decimals: 0)
-            matched.append("溢价")
+            askingPriceText = ""
+            matched.append(premium < 0 ? "折价" : "溢价")
+        }
+        if let pushFee = parsed.pushFeeCNY {
+            if pushFee > 0 {
+                pushFeeText = VPSValueFormatter.formatPlainNumber(pushFee, decimals: 2)
+                showAdvancedOptions = true
+                matched.append("Push费")
+            } else {
+                pushFeeText = ""
+            }
+        }
+        if let extractedNote = parsed.note,
+           noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || noteText == lastAutoFilledNote {
+            noteText = extractedNote
+            lastAutoFilledNote = extractedNote
         }
 
-        showToast("已识别：\(matched.joined(separator: "、"))")
+        showToast("\(sourcePrefix)：\(matched.joined(separator: "、"))")
     }
 
     private func parseDecimal(_ raw: String) -> Double? {

@@ -116,7 +116,6 @@ nonisolated enum VPSValueFormatter {
         } else {
             lines.append("综合日均: 已到期")
         }
-        lines.append("── by NS Connect")
         return "```text\n" + lines.joined(separator: "\n") + "\n```"
     }
 

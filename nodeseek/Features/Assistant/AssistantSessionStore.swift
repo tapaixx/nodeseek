@@ -394,9 +394,31 @@ final class AssistantSessionStore: ObservableObject {
         sendMessage(lastPrompt)
     }
 
+    /// 发起一次不写入对话记录的单轮结构化请求（供剩余价值计算器等辅助工具提取帖子参数使用）。
+    func runOneShotCompletion(
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int = 360,
+        transport: ((URLRequest) async throws -> (Data, URLResponse))? = nil
+    ) async throws -> String {
+        let messages = [
+            ChatAssistantAPIMessage(role: "system", content: systemPrompt),
+            ChatAssistantAPIMessage(role: "user", content: userPrompt)
+        ]
+        if usesCustomAPI, let config = apiConfiguration {
+            return try await ChatAssistantAPI().chat(
+                configuration: config,
+                messages: messages,
+                maxTokens: maxTokens,
+                transport: transport
+            )
+        }
+        return try await generateOnDevice(messages: messages, maxTokens: maxTokens)
+    }
+
     // MARK: - Private Helpers
 
-    private func generateOnDevice(messages: [ChatAssistantAPIMessage]) async throws -> String {
+    private func generateOnDevice(messages: [ChatAssistantAPIMessage], maxTokens: Int = 600) async throws -> String {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             let system = messages.first(where: { $0.role == "system" })?.content ?? ""
@@ -407,7 +429,7 @@ final class AssistantSessionStore: ObservableObject {
             let session = LanguageModelSession(instructions: system)
             return try await session.respond(
                 to: transcript,
-                options: GenerationOptions(maximumResponseTokens: 600)
+                options: GenerationOptions(maximumResponseTokens: maxTokens)
             ).content
         }
         #endif
