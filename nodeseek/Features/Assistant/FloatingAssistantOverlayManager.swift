@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// 全局可拖曳贴边悬浮 AI 助手管理器。
-/// 挂载在主窗口上，提供随时呼出、状态指示、长按快捷菜单与半屏悬浮对话面板呈现。
+/// 通过透传宿主视图挂在主窗口上，自动跟随窗口安全区布局，支持随时呼出、状态指示、长按快捷菜单与半屏/全屏悬浮对话面板。
 @MainActor
 final class FloatingAssistantOverlayManager: NSObject {
     static let shared = FloatingAssistantOverlayManager()
@@ -12,9 +12,10 @@ final class FloatingAssistantOverlayManager: NSObject {
     private let store: AssistantSessionStore
     private let settings: FloatingAssistantSettings
 
+    private var hostView: FloatingAssistantHostView?
     private var floatingContainer: FloatingControlContainerView?
     private var orbButton: FloatingAssistantOrbButton?
-    private weak var presentedSheetController: UIViewController?
+    private weak var presentedSheetController: AssistantPanelHostingController<AssistantPanelView>?
 
     private var cancellables: Set<AnyCancellable> = []
     private var settingsObserver: NSObjectProtocol?
@@ -22,15 +23,16 @@ final class FloatingAssistantOverlayManager: NSObject {
     private var keyboardHideObserver: NSObjectProtocol?
     private var idleDimWorkItem: DispatchWorkItem?
     private var isKeyboardVisible = false
+    private var hasPositionedOrb = false
 
     private let orbSize: CGFloat = 52
 
     init(
-        store: AssistantSessionStore = .shared,
-        settings: FloatingAssistantSettings = .shared
+        store: AssistantSessionStore? = nil,
+        settings: FloatingAssistantSettings? = nil
     ) {
-        self.store = store
-        self.settings = settings
+        self.store = store ?? .shared
+        self.settings = settings ?? .shared
         super.init()
         observeState()
     }
@@ -49,22 +51,23 @@ final class FloatingAssistantOverlayManager: NSObject {
     }
 
     func bringToFrontIfNeeded() {
-        guard let window, let floatingContainer else { return }
-        if floatingContainer.superview !== window {
+        guard let window else { return }
+        if hostView?.superview !== window {
             ensureOrbInstalled(in: window)
-        } else {
-            window.bringSubviewToFront(floatingContainer)
+        } else if let hostView {
+            window.bringSubviewToFront(hostView)
+            hostView.setNeedsLayout()
         }
-        updateFloatingBounds(in: window)
+        updateOrbVisibility(animated: false)
     }
 
     /// 展开半屏/全屏悬浮对话面板（可由悬浮球、详情页按钮或快捷菜单触发）。
     func presentPanel(from presenter: UIViewController? = nil, quickPrompt: String? = nil) {
         store.hasUnreadReply = false
-        store.isPanelPresented = true
-        updateOrbVisibility(animated: true)
 
         if let existing = presentedSheetController, existing.presentingViewController != nil {
+            store.isPanelPresented = true
+            updateOrbVisibility(animated: true)
             if let quickPrompt {
                 triggerQuickPromptIfReady(quickPrompt)
             }
@@ -77,15 +80,23 @@ final class FloatingAssistantOverlayManager: NSObject {
             return
         }
 
+        store.isPanelPresented = true
+        updateOrbVisibility(animated: true)
+
+        var hostingRef: AssistantPanelHostingController<AssistantPanelView>?
         let rootView = AssistantPanelView(
             store: store,
             onDismiss: { [weak self] in
                 self?.dismissPanel()
+            },
+            onRequestExpand: {
+                hostingRef?.expandToLargeDetent()
             }
         )
         let hosting = AssistantPanelHostingController(rootView: rootView) { [weak self] in
             self?.handlePanelDismissed()
         }
+        hostingRef = hosting
         hosting.modalPresentationStyle = .pageSheet
         if let sheet = hosting.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
@@ -120,6 +131,7 @@ final class FloatingAssistantOverlayManager: NSObject {
     private func handlePanelDismissed() {
         presentedSheetController = nil
         store.isPanelPresented = false
+        isKeyboardVisible = false
         updateOrbVisibility(animated: true)
         scheduleIdleDim()
     }
@@ -173,10 +185,16 @@ final class FloatingAssistantOverlayManager: NSObject {
             forName: UIResponder.keyboardWillShowNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
             Task { @MainActor in
-                self?.isKeyboardVisible = true
-                self?.updateOrbVisibility(animated: true)
+                guard let self else { return }
+                // 面板打开期间的键盘属于助手自身输入，不影响外部键盘标记。
+                guard !self.store.isPanelPresented else { return }
+                if let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                   frame.height > 40 {
+                    self.isKeyboardVisible = true
+                    self.updateOrbVisibility(animated: true)
+                }
             }
         }
 
@@ -186,14 +204,22 @@ final class FloatingAssistantOverlayManager: NSObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.isKeyboardVisible = false
-                self?.updateOrbVisibility(animated: true)
+                guard let self else { return }
+                self.isKeyboardVisible = false
+                self.updateOrbVisibility(animated: true)
             }
         }
     }
 
     private func ensureOrbInstalled(in window: UIWindow) {
-        floatingContainer?.removeFromSuperview()
+        hostView?.removeFromSuperview()
+        hasPositionedOrb = false
+
+        let host = FloatingAssistantHostView(frame: window.bounds)
+        host.translatesAutoresizingMaskIntoConstraints = false
+        host.onLayout = { [weak self] view in
+            self?.layoutOrbIfReady(in: view)
+        }
 
         let container = FloatingControlContainerView(
             accessibilityIdentifier: "floating-ai-assistant-container",
@@ -211,37 +237,69 @@ final class FloatingAssistantOverlayManager: NSObject {
             self?.scheduleIdleDim()
         }
 
-        window.addSubview(container)
+        host.interactiveSubview = container
+        host.addSubview(container)
+        window.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: window.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: window.trailingAnchor),
+            host.topAnchor.constraint(equalTo: window.topAnchor),
+            host.bottomAnchor.constraint(equalTo: window.bottomAnchor)
+        ])
+
+        self.hostView = host
         self.floatingContainer = container
         self.orbButton = button
-
-        let safe = window.safeAreaLayoutGuide.layoutFrame
-        let defaultX = max(safe.maxX - orbSize - 14, 14)
-        let defaultY = max(safe.maxY - orbSize - 132, safe.minY + 80)
-        let anchorView = UIView(frame: CGRect(x: defaultX, y: defaultY, width: orbSize, height: orbSize))
-        updateFloatingBounds(in: window)
-        container.syncFrame(with: anchorView)
 
         button.setGenerating(store.isGenerating)
         button.setUnreadBadgeVisible(store.hasUnreadReply)
         button.setContextAttached(store.currentPageContext != nil)
+        layoutOrbIfReady(in: host)
         scheduleIdleDim()
     }
 
-    private func updateFloatingBounds(in window: UIWindow) {
+    /// 只有在窗口完成真实布局（宽高与安全区非零）后才计算吸附边界与默认停靠位置，避免启动早期算成异常边距导致拖不动。
+    private func layoutOrbIfReady(in host: UIView) {
         guard let container = floatingContainer else { return }
-        let safe = window.safeAreaLayoutGuide.layoutFrame
-        let topInset = max(safe.minY + 12, 56)
-        let bottomInset = max(window.bounds.maxY - safe.maxY + 16, 28)
-        container.floatingEdgeInsets = UIEdgeInsets(top: topInset, left: 10, bottom: bottomInset, right: 10)
+        let bounds = host.bounds
+        guard bounds.width > orbSize * 2, bounds.height > orbSize * 2 else { return }
+
+        let safe = host.safeAreaLayoutGuide.layoutFrame
+        let effectiveSafe = (safe.width > orbSize && safe.height > orbSize) ? safe : bounds
+
+        let topInset = max(effectiveSafe.minY + 12, 56)
+        let bottomInset = max(bounds.maxY - effectiveSafe.maxY + 18, 28)
+        let leftInset = max(effectiveSafe.minX + 10, 10)
+        let rightInset = max(bounds.maxX - effectiveSafe.maxX + 10, 10)
+
+        // 确保边界有效，防止极端分屏或过渡帧导致 min > max。
+        guard topInset + bottomInset + orbSize * 2 < bounds.height,
+              leftInset + rightInset + orbSize * 2 < bounds.width else { return }
+
+        container.floatingEdgeInsets = UIEdgeInsets(top: topInset, left: leftInset, bottom: bottomInset, right: rightInset)
+
+        let defaultX = max(bounds.width - rightInset - orbSize, leftInset)
+        let defaultY = min(
+            max(bounds.height - bottomInset - orbSize - 110, topInset),
+            bounds.height - bottomInset - orbSize
+        )
+        let anchorView = UIView(frame: CGRect(x: defaultX, y: defaultY, width: orbSize, height: orbSize))
+
+        if !hasPositionedOrb {
+            hasPositionedOrb = true
+            container.syncFrame(with: anchorView)
+        } else {
+            container.syncFrame(with: anchorView)
+        }
     }
 
     private func updateOrbVisibility(animated: Bool) {
-        guard let container = floatingContainer else { return }
+        guard let host = hostView, let container = floatingContainer else { return }
         let shouldShow = settings.isFloatingOrbEnabled && !store.isPanelPresented && !isKeyboardVisible
 
         if shouldShow {
-            window?.bringSubviewToFront(container)
+            window?.bringSubviewToFront(host)
+            host.isHidden = false
             container.isHidden = false
             let targetAlpha: CGFloat = (store.isGenerating || store.hasUnreadReply) ? 1.0 : 0.96
             if animated {
@@ -263,12 +321,14 @@ final class FloatingAssistantOverlayManager: NSObject {
                 }) { _ in
                     if !(self.settings.isFloatingOrbEnabled && !self.store.isPanelPresented && !self.isKeyboardVisible) {
                         container.isHidden = true
+                        host.isHidden = true
                     }
                 }
             } else {
                 container.alpha = 0
                 container.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
                 container.isHidden = true
+                host.isHidden = true
             }
         }
     }
@@ -305,7 +365,7 @@ final class FloatingAssistantOverlayManager: NSObject {
     private func topMostPresenter() -> UIViewController? {
         var controller = window?.rootViewController
         while let presented = controller?.presentedViewController {
-            if presented is UIAlertController { break }
+            if presented is UIAlertController || presented.isBeingDismissed { break }
             controller = presented
         }
         return controller
@@ -357,7 +417,40 @@ extension FloatingAssistantOverlayManager: UIContextMenuInteractionDelegate {
     }
 }
 
-/// 监听面板被手势下拉关闭的 HostingController。
+/// 透明透传宿主视图：仅让悬浮球区域拦截触摸，其余所有区域完全透传给下层页面，同时监听窗口安全区变化自动校正悬浮球位置。
+private final class FloatingAssistantHostView: UIView {
+    weak var interactiveSubview: UIView?
+    var onLayout: ((UIView) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?(self)
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        onLayout?(self)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let target = interactiveSubview, !target.isHidden, target.alpha > 0.01 else {
+            return nil
+        }
+        let converted = convert(point, to: target)
+        return target.hitTest(converted, with: event)
+    }
+}
+
+/// 监听面板被手势下拉关闭并支持按需展开到全屏档位的 HostingController。
 private final class AssistantPanelHostingController<Content: View>: UIHostingController<Content> {
     private let onDidDisappearDismissed: () -> Void
 
@@ -368,6 +461,13 @@ private final class AssistantPanelHostingController<Content: View>: UIHostingCon
 
     @MainActor required dynamic init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func expandToLargeDetent() {
+        guard let sheet = sheetPresentationController, sheet.selectedDetentIdentifier != .large else { return }
+        sheet.animateChanges {
+            sheet.selectedDetentIdentifier = .large
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {

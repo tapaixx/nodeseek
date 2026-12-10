@@ -1,10 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// 新版悬浮 AI 助手对话面板（支持跨帖子上下文、流式回复、多会话管理与暗黑模式）。
+/// 新版悬浮 AI 助手对话面板（支持跨帖子上下文、流式回复、多会话管理、单层直达设置与暗黑模式）。
 struct AssistantPanelView: View {
     @ObservedObject var store: AssistantSessionStore
     let onDismiss: () -> Void
+    var onRequestExpand: (() -> Void)? = nil
 
     @State private var inputText = ""
     @State private var showingSessions = false
@@ -13,6 +14,7 @@ struct AssistantPanelView: View {
     @State private var confirmingExternalPrompt: String?
     @State private var copiedTurnID: UUID?
     @State private var toastMessage: String?
+    @State private var pointOffset = AppTextSizeSettings.shared.pointOffset
     @FocusState private var isInputFocused: Bool
 
     private var session: AssistantSession {
@@ -37,7 +39,7 @@ struct AssistantPanelView: View {
         .overlay(alignment: .top) {
             if let toastMessage {
                 Text(toastMessage)
-                    .font(.footnote.weight(.medium))
+                    .font(.app(basePointSize: 13, weight: .medium, pointOffset: pointOffset))
                     .foregroundColor(Color(UIColor.systemBackground))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -46,14 +48,22 @@ struct AssistantPanelView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .onChange(of: isInputFocused) { focused in
+            if focused {
+                onRequestExpand?()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppTextSizeSettings.didChangeNotification)) { _ in
+            pointOffset = AppTextSizeSettings.shared.pointOffset
+        }
         .sheet(isPresented: $showingSessions) {
-            AssistantSessionListSheet(store: store)
+            AssistantSessionListSheet(store: store, pointOffset: pointOffset)
         }
         .sheet(isPresented: $showingSettings) {
-            AssistantProviderSettingsSheet(store: store)
+            AssistantProviderSettingsSheet(store: store, pointOffset: pointOffset)
         }
         .sheet(isPresented: $showingContextManager) {
-            AssistantReferencedContextsSheet(store: store)
+            AssistantReferencedContextsSheet(store: store, pointOffset: pointOffset)
         }
         .alert(
             ChatAssistantText.text("externalConfirm"),
@@ -80,7 +90,6 @@ struct AssistantPanelView: View {
                 Text(String(format: ChatAssistantText.text("externalChatConfirmBody"), locale: .current, endpoint))
             }
         }
-        .tradeTypography()
     }
 
     // MARK: - 顶部栏
@@ -88,10 +97,11 @@ struct AssistantPanelView: View {
     private var headerBar: some View {
         HStack(spacing: 10) {
             Button {
+                isInputFocused = false
                 showingSessions = true
             } label: {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.fixed(size: 15, weight: .medium))
                     .foregroundColor(.primary)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
@@ -99,10 +109,11 @@ struct AssistantPanelView: View {
             .accessibilityLabel(ChatAssistantText.text("historySessions"))
 
             Button {
+                isInputFocused = false
                 store.startNewSession()
             } label: {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.fixed(size: 15, weight: .medium))
                     .foregroundColor(.primary)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
@@ -112,14 +123,15 @@ struct AssistantPanelView: View {
             Spacer(minLength: 4)
 
             Button {
+                isInputFocused = false
                 showingSettings = true
             } label: {
                 VStack(spacing: 2) {
                     HStack(spacing: 5) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.fixed(size: 13, weight: .semibold))
                         Text(ChatAssistantText.text("title"))
-                            .font(.subheadline.weight(.semibold))
+                            .font(.app(basePointSize: 15, weight: .semibold, pointOffset: pointOffset))
                     }
                     .foregroundColor(.primary)
 
@@ -128,7 +140,7 @@ struct AssistantPanelView: View {
                             .fill(store.isReadyToSend ? Color.green : Color.orange)
                             .frame(width: 6, height: 6)
                         Text(providerStatusText)
-                            .font(.caption2)
+                            .font(.app(basePointSize: 11, pointOffset: pointOffset))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
@@ -143,7 +155,7 @@ struct AssistantPanelView: View {
                 onDismiss()
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.fixed(size: 14, weight: .semibold))
                     .foregroundColor(.secondary)
                     .frame(width: 34, height: 34)
                     .background(Circle().fill(Color(UIColor.secondarySystemBackground)))
@@ -201,27 +213,27 @@ struct AssistantPanelView: View {
     }
 
     private var emptyWelcomeView: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 8) {
                 ZStack {
                     Circle()
                         .fill(Color(UIColor.secondarySystemBackground))
-                        .frame(width: 54, height: 54)
+                        .frame(width: 50, height: 50)
                     Image(systemName: "sparkles")
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.fixed(size: 22, weight: .semibold))
                         .foregroundColor(.primary)
                 }
                 Text(ChatAssistantText.text("welcomeTitle"))
-                    .font(.headline)
+                    .font(.app(basePointSize: 17, weight: .semibold, pointOffset: pointOffset))
                     .foregroundColor(.primary)
                 Text(ChatAssistantText.text("welcomeSubtitle"))
-                    .font(.footnote)
+                    .font(.app(basePointSize: 13, pointOffset: pointOffset))
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 12)
             }
             .frame(maxWidth: .infinity)
-            .padding(.top, 12)
+            .padding(.top, 8)
 
             if !store.isReadyToSend {
                 setupBannerCard
@@ -238,26 +250,27 @@ struct AssistantPanelView: View {
     private var setupBannerCard: some View {
         HStack(spacing: 12) {
             Image(systemName: "key.fill")
-                .font(.system(size: 16, weight: .medium))
+                .font(.fixed(size: 15, weight: .medium))
                 .foregroundColor(.orange)
                 .frame(width: 34, height: 34)
                 .background(Circle().fill(Color.orange.opacity(0.14)))
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(ChatAssistantText.text("setupNeededTitle"))
-                    .font(.subheadline.weight(.semibold))
+                    .font(.app(basePointSize: 14, weight: .semibold, pointOffset: pointOffset))
                     .foregroundColor(.primary)
                 Text(ChatAssistantText.text("setupNeededBody"))
-                    .font(.caption)
+                    .font(.app(basePointSize: 12, pointOffset: pointOffset))
                     .foregroundColor(.secondary)
             }
 
             Spacer(minLength: 4)
 
             Button(ChatAssistantText.text("goConfigure")) {
+                isInputFocused = false
                 showingSettings = true
             }
-            .font(.caption.weight(.semibold))
+            .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
             .foregroundColor(Color(UIColor.systemBackground))
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -273,22 +286,22 @@ struct AssistantPanelView: View {
     private func currentContextPreviewCard(_ context: AssistantContextSnapshot) -> some View {
         HStack(spacing: 10) {
             Image(systemName: context.kind == .post ? "doc.text.fill" : "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 15, weight: .medium))
+                .font(.fixed(size: 14, weight: .medium))
                 .foregroundColor(.primary)
                 .frame(width: 32, height: 32)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(UIColor.tertiarySystemBackground)))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(ChatAssistantText.text("currentReadingPost"))
-                    .font(.caption2.weight(.medium))
+                    .font(.app(basePointSize: 11, weight: .medium, pointOffset: pointOffset))
                     .foregroundColor(.secondary)
                 Text(context.title)
-                    .font(.footnote.weight(.semibold))
+                    .font(.app(basePointSize: 13, weight: .semibold, pointOffset: pointOffset))
                     .foregroundColor(.primary)
                     .lineLimit(2)
                 if let subtitle = context.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.caption2)
+                        .font(.app(basePointSize: 11, pointOffset: pointOffset))
                         .foregroundColor(.secondary)
                 }
             }
@@ -310,10 +323,10 @@ struct AssistantPanelView: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.fixed(size: 13, weight: .semibold))
                             .foregroundColor(.primary)
                         Text(item.title)
-                            .font(.footnote.weight(.medium))
+                            .font(.app(basePointSize: 13, weight: .medium, pointOffset: pointOffset))
                             .foregroundColor(.primary)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -415,9 +428,9 @@ struct AssistantPanelView: View {
                         ForEach(turn.attachedReferences) { ref in
                             HStack(spacing: 4) {
                                 Image(systemName: ref.kind == .post ? "doc.text" : "bubble.left")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.fixed(size: 10, weight: .medium))
                                 Text(ref.title)
-                                    .font(.caption2)
+                                    .font(.app(basePointSize: 11, pointOffset: pointOffset))
                                     .lineLimit(1)
                             }
                             .foregroundColor(.secondary)
@@ -430,7 +443,7 @@ struct AssistantPanelView: View {
                 }
 
                 Text(turn.content)
-                    .font(.body)
+                    .font(.app(basePointSize: 15, pointOffset: pointOffset))
                     .foregroundColor(Color(UIColor.systemBackground))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -449,10 +462,10 @@ struct AssistantPanelView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.fixed(size: 11, weight: .semibold))
                         .foregroundColor(.secondary)
                     Text(ChatAssistantText.text("title"))
-                        .font(.caption.weight(.medium))
+                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
                         .foregroundColor(.secondary)
                 }
 
@@ -462,7 +475,7 @@ struct AssistantPanelView: View {
                             ProgressView()
                                 .scaleEffect(0.8)
                             Text(ChatAssistantText.text("working"))
-                                .font(.footnote)
+                                .font(.app(basePointSize: 13, pointOffset: pointOffset))
                                 .foregroundColor(.secondary)
                         }
                         .padding(.vertical, 2)
@@ -473,33 +486,44 @@ struct AssistantPanelView: View {
 
                     if !isStreamingThis && !turn.content.isEmpty {
                         HStack(spacing: 14) {
-                            Button {
-                                UIPasteboard.general.string = turn.content
-                                copiedTurnID = turn.id
-                                showToast(ChatAssistantText.text("copiedToast"))
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                    if copiedTurnID == turn.id { copiedTurnID = nil }
-                                }
-                            } label: {
-                                Label(
-                                    copiedTurnID == turn.id ? ChatAssistantText.text("copied") : ChatAssistantText.text("copyShort"),
-                                    systemImage: copiedTurnID == turn.id ? "checkmark" : "doc.on.doc"
-                                )
-                                .font(.caption)
-                                .foregroundColor(copiedTurnID == turn.id ? .green : .secondary)
-                            }
-
-                            if !turn.isError && store.canApplyDraftToCurrentPage {
+                            if turn.isError {
                                 Button {
-                                    if store.applyDraftToCurrentPage(turn.content) {
-                                        showToast(ChatAssistantText.text("draftAppliedToast"))
-                                    } else {
-                                        showToast(ChatAssistantText.text("draftUnavailable"))
+                                    isInputFocused = false
+                                    showingSettings = true
+                                } label: {
+                                    Label(ChatAssistantText.text("checkSettings"), systemImage: "slider.horizontal.3")
+                                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
+                                        .foregroundColor(.primary)
+                                }
+                            } else {
+                                Button {
+                                    UIPasteboard.general.string = turn.content
+                                    copiedTurnID = turn.id
+                                    showToast(ChatAssistantText.text("copiedToast"))
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                        if copiedTurnID == turn.id { copiedTurnID = nil }
                                     }
                                 } label: {
-                                    Label(ChatAssistantText.text("draftShort"), systemImage: "square.and.pencil")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
+                                    Label(
+                                        copiedTurnID == turn.id ? ChatAssistantText.text("copied") : ChatAssistantText.text("copyShort"),
+                                        systemImage: copiedTurnID == turn.id ? "checkmark" : "doc.on.doc"
+                                    )
+                                    .font(.app(basePointSize: 12, pointOffset: pointOffset))
+                                    .foregroundColor(copiedTurnID == turn.id ? .green : .secondary)
+                                }
+
+                                if store.canApplyDraftToCurrentPage {
+                                    Button {
+                                        if store.applyDraftToCurrentPage(turn.content) {
+                                            showToast(ChatAssistantText.text("draftAppliedToast"))
+                                        } else {
+                                            showToast(ChatAssistantText.text("draftUnavailable"))
+                                        }
+                                    } label: {
+                                        Label(ChatAssistantText.text("draftShort"), systemImage: "square.and.pencil")
+                                            .font(.app(basePointSize: 12, pointOffset: pointOffset))
+                                            .foregroundColor(.secondary)
+                                    }
                                 }
                             }
 
@@ -508,7 +532,7 @@ struct AssistantPanelView: View {
                                     store.regenerateLastReply()
                                 } label: {
                                     Label(ChatAssistantText.text("regenerate"), systemImage: "arrow.clockwise")
-                                        .font(.caption)
+                                        .font(.app(basePointSize: 12, pointOffset: pointOffset))
                                         .foregroundColor(.secondary)
                                 }
                             }
@@ -535,19 +559,20 @@ struct AssistantPanelView: View {
     private func renderedMarkdownText(_ text: String, isError: Bool) -> some View {
         if isError {
             Text(text)
-                .font(.footnote)
+                .font(.app(basePointSize: 13, pointOffset: pointOffset))
                 .foregroundColor(.red)
+                .fixedSize(horizontal: false, vertical: true)
         } else if let attributed = try? AttributedString(
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
             Text(attributed)
-                .font(.body)
+                .font(.app(basePointSize: 15, pointOffset: pointOffset))
                 .foregroundColor(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             Text(text)
-                .font(.body)
+                .font(.app(basePointSize: 15, pointOffset: pointOffset))
                 .foregroundColor(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -579,9 +604,9 @@ struct AssistantPanelView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: store.attachCurrentContext ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.fixed(size: 13, weight: .semibold))
                                 Text(current.shortTitle)
-                                    .font(.caption.weight(.medium))
+                                    .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
                                     .lineLimit(1)
                             }
                             .foregroundColor(store.attachCurrentContext ? Color(UIColor.systemBackground) : .secondary)
@@ -600,13 +625,14 @@ struct AssistantPanelView: View {
 
                     if hasReferenced {
                         Button {
+                            isInputFocused = false
                             showingContextManager = true
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "books.vertical")
-                                    .font(.system(size: 11, weight: .medium))
+                                    .font(.fixed(size: 11, weight: .medium))
                                 Text(String(format: ChatAssistantText.text("referencedCountFormat"), session.referencedContexts.count))
-                                    .font(.caption.weight(.medium))
+                                    .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
                             }
                             .foregroundColor(.primary)
                             .padding(.horizontal, 10)
@@ -623,9 +649,9 @@ struct AssistantPanelView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrow.left.arrow.right")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.fixed(size: 11, weight: .semibold))
                                 Text(ChatAssistantText.text("comparePosts"))
-                                    .font(.caption.weight(.medium))
+                                    .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
                             }
                             .foregroundColor(.primary)
                             .padding(.horizontal, 10)
@@ -643,48 +669,28 @@ struct AssistantPanelView: View {
         }
     }
 
+    private var inputPlaceholder: String {
+        store.currentPageContext != nil && store.attachCurrentContext
+            ? ChatAssistantText.text("inputPlaceholderWithPost")
+            : ChatAssistantText.text("inputPlaceholder")
+    }
+
     private var inputRow: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            ZStack(alignment: .topLeading) {
-                if inputText.isEmpty {
-                    Text(store.currentPageContext != nil && store.attachCurrentContext
-                         ? ChatAssistantText.text("inputPlaceholderWithPost")
-                         : ChatAssistantText.text("inputPlaceholder"))
-                        .font(.body)
-                        .foregroundColor(Color(UIColor.placeholderText))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .allowsHitTesting(false)
-                }
-
-                // 用透明占位文本撑开多行高度（兼容 iOS 15）
-                Text(inputText.isEmpty ? " " : inputText + " ")
-                    .font(.body)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .opacity(0)
-                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 112, alignment: .leading)
-
-                TextEditor(text: $inputText)
-                    .font(.body)
-                    .focused($isInputFocused)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .frame(minHeight: 38, maxHeight: 112)
-                    .transparentTextEditorBackground()
-                    .accessibilityIdentifier("assistant-message-input")
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(Color(UIColor.secondarySystemBackground))
-            )
+            messageInputField
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color(UIColor.secondarySystemBackground))
+                )
 
             if store.isGenerating {
                 Button {
                     store.cancelGeneration()
                 } label: {
                     Image(systemName: "stop.fill")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.fixed(size: 13, weight: .bold))
                         .foregroundColor(Color(UIColor.systemBackground))
                         .frame(width: 36, height: 36)
                         .background(Circle().fill(Color.primary))
@@ -697,7 +703,7 @@ struct AssistantPanelView: View {
                     submitPrompt(inputText)
                 } label: {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.fixed(size: 15, weight: .bold))
                         .foregroundColor(canSend ? Color(UIColor.systemBackground) : .secondary)
                         .frame(width: 36, height: 36)
                         .background(Circle().fill(canSend ? Color.primary : Color(UIColor.tertiarySystemFill)))
@@ -709,6 +715,26 @@ struct AssistantPanelView: View {
         }
     }
 
+    @ViewBuilder
+    private var messageInputField: some View {
+        if #available(iOS 16.0, *) {
+            TextField(inputPlaceholder, text: $inputText, axis: .vertical)
+                .font(.app(basePointSize: 15, pointOffset: pointOffset))
+                .lineLimit(1...5)
+                .focused($isInputFocused)
+                .accessibilityIdentifier("assistant-message-input")
+        } else {
+            TextField(inputPlaceholder, text: $inputText)
+                .font(.app(basePointSize: 15, pointOffset: pointOffset))
+                .focused($isInputFocused)
+                .submitLabel(.send)
+                .onSubmit {
+                    submitPrompt(inputText)
+                }
+                .accessibilityIdentifier("assistant-message-input")
+        }
+    }
+
     // MARK: - Actions
 
     private func submitPrompt(_ rawPrompt: String) {
@@ -716,10 +742,12 @@ struct AssistantPanelView: View {
         guard !prompt.isEmpty else { return }
 
         if !store.isReadyToSend {
+            isInputFocused = false
             showingSettings = true
             return
         }
         if store.needsExternalConsent {
+            isInputFocused = false
             confirmingExternalPrompt = prompt
             return
         }
@@ -748,6 +776,7 @@ struct AssistantPanelView: View {
 
 private struct AssistantSessionListSheet: View {
     @ObservedObject var store: AssistantSessionStore
+    let pointOffset: CGFloat
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -761,7 +790,7 @@ private struct AssistantSessionListSheet: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(session.displayTitle)
-                                    .font(.body.weight(session.id == store.activeSessionID ? .semibold : .regular))
+                                    .font(.app(basePointSize: 15, weight: session.id == store.activeSessionID ? .semibold : .regular, pointOffset: pointOffset))
                                     .foregroundColor(.primary)
                                     .lineLimit(1)
                                 HStack(spacing: 8) {
@@ -771,13 +800,13 @@ private struct AssistantSessionListSheet: View {
                                         Text(String(format: ChatAssistantText.text("referencedCountFormat"), session.referencedContexts.count))
                                     }
                                 }
-                                .font(.caption)
+                                .font(.app(basePointSize: 12, pointOffset: pointOffset))
                                 .foregroundColor(.secondary)
                             }
                             Spacer()
                             if session.id == store.activeSessionID {
                                 Image(systemName: "checkmark")
-                                    .font(.caption.weight(.bold))
+                                    .font(.fixed(size: 12, weight: .bold))
                                     .foregroundColor(.primary)
                             }
                         }
@@ -806,7 +835,6 @@ private struct AssistantSessionListSheet: View {
             }
         }
         .navigationViewStyle(.stack)
-        .tradeTypography()
     }
 }
 
@@ -814,20 +842,21 @@ private struct AssistantSessionListSheet: View {
 
 private struct AssistantReferencedContextsSheet: View {
     @ObservedObject var store: AssistantSessionStore
+    let pointOffset: CGFloat
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationView {
             List {
-                Section(footer: Text(ChatAssistantText.text("referencedContextsFooter"))) {
+                Section(footer: Text(ChatAssistantText.text("referencedContextsFooter")).font(.app(basePointSize: 12, pointOffset: pointOffset))) {
                     ForEach(store.activeSession.referencedContexts) { snapshot in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(snapshot.title)
-                                .font(.subheadline.weight(.medium))
+                                .font(.app(basePointSize: 14, weight: .medium, pointOffset: pointOffset))
                                 .foregroundColor(.primary)
                             if let subtitle = snapshot.subtitle, !subtitle.isEmpty {
                                 Text(subtitle)
-                                    .font(.caption)
+                                    .font(.app(basePointSize: 12, pointOffset: pointOffset))
                                     .foregroundColor(.secondary)
                             }
                         }
@@ -848,51 +877,118 @@ private struct AssistantReferencedContextsSheet: View {
             }
         }
         .navigationViewStyle(.stack)
-        .tradeTypography()
     }
 }
 
-// MARK: - 模型与 API 设置 Sheet
+// MARK: - 单层直达助手设置 Sheet（内联 API 表单 + 一键测试连接）
 
 private struct AssistantProviderSettingsSheet: View {
     @ObservedObject var store: AssistantSessionStore
+    let pointOffset: CGFloat
     @Environment(\.dismiss) private var dismiss
-    @State private var configuringAPI = false
+
+    @State private var address = ""
+    @State private var model = ""
+    @State private var key = ""
+    @State private var isTesting = false
+    @State private var testStatusMessage: String?
+    @State private var testSucceeded = false
+    @State private var formError: String?
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable { case address, model, key }
 
     var body: some View {
         NavigationView {
             Form {
                 Section(ChatAssistantText.text("provider")) {
                     Picker(ChatAssistantText.text("provider"), selection: $store.usesCustomAPI) {
-                        Text(ChatAssistantText.text("onDevice")).tag(false)
                         Text(ChatAssistantText.text("customAPI")).tag(true)
+                        Text(ChatAssistantText.text("onDevice")).tag(false)
                     }
                     .pickerStyle(.segmented)
 
-                    if store.usesCustomAPI {
-                        Button(ChatAssistantText.text("configureAPI")) {
-                            configuringAPI = true
-                        }
-                        if let api = store.apiConfiguration {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(api.model)
-                                    .font(.subheadline.weight(.medium))
-                                Text(api.endpoint.absoluteString)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        } else {
-                            Text(ChatAssistantText.text("apiMissing"))
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
-                        }
-                    } else if !store.isOnDeviceAvailable {
+                    if !store.usesCustomAPI && !store.isOnDeviceAvailable {
                         Text(ChatAssistantText.text("unavailable"))
-                            .font(.footnote)
+                            .font(.app(basePointSize: 13, pointOffset: pointOffset))
                             .foregroundColor(.secondary)
-                        Button(ChatAssistantText.text("useCustomAPI")) {
-                            store.usesCustomAPI = true
-                            configuringAPI = true
+                    }
+                }
+
+                if store.usesCustomAPI {
+                    Section(
+                        header: Text(ChatAssistantText.text("configureAPI")),
+                        footer: Text(ChatAssistantText.text("apiFormat"))
+                            .font(.app(basePointSize: 12, pointOffset: pointOffset))
+                    ) {
+                        TextField(ChatAssistantText.text("endpoint"), text: $address)
+                            .font(.app(basePointSize: 15, pointOffset: pointOffset))
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .address)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .model }
+
+                        TextField(ChatAssistantText.text("model"), text: $model)
+                            .font(.app(basePointSize: 15, pointOffset: pointOffset))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .model)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .key }
+
+                        SecureField(ChatAssistantText.text("apiKey"), text: $key)
+                            .font(.app(basePointSize: 15, pointOffset: pointOffset))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .key)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+
+                        Button {
+                            runConnectionTest()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isTesting {
+                                    ProgressView()
+                                        .scaleEffect(0.85)
+                                } else {
+                                    Image(systemName: "bolt.horizontal.circle")
+                                        .font(.fixed(size: 15, weight: .medium))
+                                }
+                                Text(isTesting ? ChatAssistantText.text("testingConnection") : ChatAssistantText.text("testConnection"))
+                                    .font(.app(basePointSize: 15, pointOffset: pointOffset))
+                            }
+                        }
+                        .disabled(isTesting)
+
+                        if let testStatusMessage {
+                            Text(testStatusMessage)
+                                .font(.app(basePointSize: 13, pointOffset: pointOffset))
+                                .foregroundColor(testSucceeded ? .green : .red)
+                        }
+
+                        if let formError {
+                            Text(formError)
+                                .font(.app(basePointSize: 13, pointOffset: pointOffset))
+                                .foregroundColor(.red)
+                        }
+
+                        if store.apiConfiguration != nil {
+                            Button(ChatAssistantText.text("removeAPI"), role: .destructive) {
+                                guard ChatAssistantAPIStore.remove() else {
+                                    formError = ChatAssistantText.text("keychainFailed")
+                                    return
+                                }
+                                store.updateAPIConfiguration(nil)
+                                address = ""
+                                model = ""
+                                key = ""
+                                testStatusMessage = nil
+                                formError = nil
+                            }
+                            .font(.app(basePointSize: 15, pointOffset: pointOffset))
                         }
                     }
                 }
@@ -902,39 +998,84 @@ private struct AssistantProviderSettingsSheet: View {
                         store.clearActiveSession()
                         dismiss()
                     }
+                    .font(.app(basePointSize: 15, pointOffset: pointOffset))
                 }
 
                 Section {
                     Text(ChatAssistantText.text(store.usesCustomAPI ? "postExternalPrivacy" : "postPrivacy"))
-                        .font(.footnote)
+                        .font(.app(basePointSize: 12, pointOffset: pointOffset))
                         .foregroundColor(.secondary)
                 }
             }
             .navigationTitle(ChatAssistantText.text("assistantSettings"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button(ChatAssistantText.text("close")) { dismiss() }
                 }
-            }
-            .sheet(isPresented: $configuringAPI) {
-                ChatAssistantAPISettingsView(configuration: store.apiConfiguration) { updated in
-                    store.updateAPIConfiguration(updated)
+                if store.usesCustomAPI {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(ChatAssistantText.text("save")) { saveAPI() }
+                    }
                 }
+            }
+            .onAppear {
+                address = store.apiConfiguration?.endpoint.absoluteString ?? ""
+                model = store.apiConfiguration?.model ?? ""
+                key = store.apiConfiguration?.key ?? ""
             }
         }
         .navigationViewStyle(.stack)
-        .tradeTypography()
     }
-}
 
-private extension View {
-    @ViewBuilder
-    func transparentTextEditorBackground() -> some View {
-        if #available(iOS 16.0, *) {
-            self.scrollContentBackground(.hidden)
-        } else {
-            self
+    private func validatedConfiguration() -> ChatAssistantAPIConfiguration? {
+        guard let updated = ChatAssistantAPIConfiguration(address: address, model: model, key: key) else {
+            formError = ChatAssistantText.text("invalidAPI")
+            return nil
         }
+        if let existing = store.apiConfiguration,
+           updated.endpoint != existing.endpoint,
+           !updated.key.isEmpty,
+           updated.key == existing.key {
+            formError = ChatAssistantText.text("keyForNewEndpoint")
+            return nil
+        }
+        formError = nil
+        return updated
+    }
+
+    private func runConnectionTest() {
+        focusedField = nil
+        guard let config = validatedConfiguration() else { return }
+        isTesting = true
+        testStatusMessage = nil
+        testSucceeded = false
+        let startedAt = Date()
+        Task { @MainActor in
+            defer { isTesting = false }
+            do {
+                _ = try await ChatAssistantAPI().testConnection(configuration: config)
+                let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+                testSucceeded = true
+                testStatusMessage = String(format: ChatAssistantText.text("connectionTestSucceeded"), elapsedMs)
+            } catch let failure as ChatAssistantAPI.Failure {
+                testSucceeded = false
+                testStatusMessage = failure.errorDescription ?? ChatAssistantText.text("apiFailed")
+            } catch {
+                testSucceeded = false
+                testStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func saveAPI() {
+        focusedField = nil
+        guard let updated = validatedConfiguration() else { return }
+        guard ChatAssistantAPIStore.save(updated) else {
+            formError = ChatAssistantText.text("keychainFailed")
+            return
+        }
+        store.updateAPIConfiguration(updated)
+        dismiss()
     }
 }

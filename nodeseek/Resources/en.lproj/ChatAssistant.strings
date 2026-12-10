@@ -91,3 +91,13 @@
 "quickGeneralVPSPrompt" = "Briefly explain the differences and typical use cases for CN2 GIA, 9929, CMIN2, and standard direct routes.";
 "quickGeneralTranslate" = "Polish support ticket";
 "quickGeneralTranslatePrompt" = "I need to write an English support ticket to a hosting provider. Ask me for the details first, then draft a polite and natural message.";
+
+"testConnection" = "Test connection";
+"testingConnection" = "Testing connection…";
+"connectionTestSucceeded" = "Connected (%ld ms). Tap Save to apply.";
+"checkSettings" = "Check settings";
+"apiEmptyResponse" = "The model returned an empty response. Check the model ID or try again.";
+"apiErrorTimeout" = "Request timed out. Check your network or provider response speed.";
+"apiErrorOffline" = "No internet connection. Check your network settings.";
+"apiErrorHost" = "Couldn’t reach the API server. Check that the URL is correct.";
+"apiErrorTLS" = "HTTPS connection failed. Check the server’s TLS certificate.";

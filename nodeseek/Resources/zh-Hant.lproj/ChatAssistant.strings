@@ -91,3 +91,13 @@
 "quickGeneralVPSPrompt" = "幫我簡明介紹常見的 CN2 GIA、9929、CMIN2 與一般直連線路的差異與適用場景。";
 "quickGeneralTranslate" = "潤飾英文工單";
 "quickGeneralTranslatePrompt" = "我需要寫一封給海外主機商的英文工單，請先詢問我的具體問題，再幫我生成禮貌道地的英文內容。";
+
+"testConnection" = "測試連線";
+"testingConnection" = "正在測試連線…";
+"connectionTestSucceeded" = "連線成功（%ld ms），點擊右上角儲存即可使用";
+"checkSettings" = "檢查設定";
+"apiEmptyResponse" = "模型傳回了空內容，請檢查模型 ID 或稍後重試。";
+"apiErrorTimeout" = "請求逾時，請檢查網路或模型回應速度。";
+"apiErrorOffline" = "目前無網路連線，請檢查網路設定。";
+"apiErrorHost" = "無法連線至 API 伺服器，請檢查介面網址是否正確。";
+"apiErrorTLS" = "HTTPS 安全連線失敗，請檢查伺服器憑證設定。";

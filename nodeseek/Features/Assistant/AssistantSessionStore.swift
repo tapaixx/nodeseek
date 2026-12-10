@@ -45,6 +45,10 @@ final class AssistantSessionStore: ObservableObject {
     }
 
     var isOnDeviceAvailable: Bool {
+        Self.checkOnDeviceAvailability()
+    }
+
+    private static func checkOnDeviceAvailability() -> Bool {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             return SystemLanguageModel.default.isAvailable
@@ -64,13 +68,16 @@ final class AssistantSessionStore: ObservableObject {
 
     init(
         storageURL: URL? = nil,
-        settings: FloatingAssistantSettings = .shared,
-        configuration: ChatAssistantAPIConfiguration? = ChatAssistantAPIStore.load()
+        settings: FloatingAssistantSettings? = nil,
+        configuration: ChatAssistantAPIConfiguration? = nil,
+        loadStoredConfiguration: Bool = true
     ) {
-        self.settings = settings
+        self.settings = settings ?? .shared
         self.storageURL = storageURL ?? Self.defaultStorageURL()
-        self.apiConfiguration = configuration
-        self.usesCustomAPI = configuration != nil
+        let resolvedConfig = configuration ?? (loadStoredConfiguration ? ChatAssistantAPIStore.load() : nil)
+        self.apiConfiguration = resolvedConfig
+        // 若已配置自定义 API，或当前设备不支持 Apple 智能，默认切换到自定义 API，减少配置步骤。
+        self.usesCustomAPI = resolvedConfig != nil || !Self.checkOnDeviceAvailability()
 
         let loaded = Self.loadSessions(from: self.storageURL)
         if loaded.isEmpty {
@@ -355,11 +362,19 @@ final class AssistantSessionStore: ObservableObject {
                 if Task.isCancelled {
                     self.finalizeCancelledTurn(sessionID: targetSessionID, turnID: assistantTurnID)
                 } else {
-                    let messageKey = useCustom ? "apiFailed" : "failed"
+                    let message: String
+                    if let apiError = error as? ChatAssistantAPI.Failure, let detail = apiError.errorDescription {
+                        message = detail
+                    } else if let urlError = error as? URLError {
+                        message = Self.describeURLError(urlError)
+                    } else {
+                        let messageKey = useCustom ? "apiFailed" : "failed"
+                        message = ChatAssistantText.text(messageKey)
+                    }
                     self.updateTurnContent(
                         sessionID: targetSessionID,
                         turnID: assistantTurnID,
-                        content: ChatAssistantText.text(messageKey),
+                        content: message,
                         isError: true
                     )
                 }
@@ -442,6 +457,21 @@ final class AssistantSessionStore: ObservableObject {
             sessions = Array(sessions.prefix(Self.maxStoredSessions))
         }
         Self.saveSessions(sessions, to: storageURL)
+    }
+
+    private static func describeURLError(_ error: URLError) -> String {
+        switch error.code {
+        case .timedOut:
+            return ChatAssistantText.text("apiErrorTimeout")
+        case .notConnectedToInternet, .networkConnectionLost:
+            return ChatAssistantText.text("apiErrorOffline")
+        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+            return ChatAssistantText.text("apiErrorHost")
+        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate:
+            return ChatAssistantText.text("apiErrorTLS")
+        default:
+            return "\(ChatAssistantText.text("apiFailed")) (\(error.localizedDescription))"
+        }
     }
 
     private static func defaultStorageURL() -> URL {

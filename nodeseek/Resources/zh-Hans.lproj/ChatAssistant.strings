@@ -91,3 +91,13 @@
 "quickGeneralVPSPrompt" = "帮我简明科普一下常见的 CN2 GIA、9929、CMIN2 和普通直连线路的区别与适用场景。";
 "quickGeneralTranslate" = "润色英文工单";
 "quickGeneralTranslatePrompt" = "我需要写一封给海外主机商的英文工单，请先问我具体问题，再帮我生成礼貌地道的英文内容。";
+
+"testConnection" = "测试连接";
+"testingConnection" = "正在测试连接…";
+"connectionTestSucceeded" = "连接成功（%ld ms），点击右上角保存即可使用";
+"checkSettings" = "检查设置";
+"apiEmptyResponse" = "模型返回了空内容，请检查模型 ID 或稍后重试。";
+"apiErrorTimeout" = "请求超时，请检查网络或模型响应速度。";
+"apiErrorOffline" = "当前无网络连接，请检查网络设置。";
+"apiErrorHost" = "无法连接到 API 服务器，请检查接口地址是否正确。";
+"apiErrorTLS" = "HTTPS 安全连接失败，请检查服务器证书配置。";

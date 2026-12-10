@@ -235,4 +235,30 @@ final class ChatAssistantTests: XCTestCase {
         XCTAssertFalse(store.activeSession.turns.contains { $0.role == .assistant && $0.content.isEmpty })
     }
 
+    func testAPIConfigurationAutoAddsHTTPSAndNormalizesBearerKey() throws {
+        let cfg = try XCTUnwrap(ChatAssistantAPIConfiguration(
+            address: "api.deepseek.com/v1",
+            model: "deepseek-chat",
+            key: "  Bearer sk-demo-123  "
+        ))
+        XCTAssertEqual(cfg.endpoint.absoluteString, "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertEqual(cfg.key, "sk-demo-123")
+    }
+
+    func testAPIExtractsDetailedServerErrorMessage() async throws {
+        let config = try XCTUnwrap(ChatAssistantAPIConfiguration(address: "https://example.com/v1", model: "gpt-test", key: "bad"))
+        do {
+            _ = try await ChatAssistantAPI().testConnection(configuration: config) { request in
+                let body = try XCTUnwrap(request.httpBody)
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                XCTAssertEqual(payload["max_tokens"] as? Int, 16)
+                let response = try XCTUnwrap(HTTPURLResponse(url: config.endpoint, statusCode: 401, httpVersion: nil, headerFields: nil))
+                return (Data(#"{"error":{"message":"Incorrect API key provided"}}"#.utf8), response)
+            }
+            XCTFail("Expected HTTP 401 error")
+        } catch let failure as ChatAssistantAPI.Failure {
+            XCTAssertEqual(failure, .httpStatus(401, message: "Incorrect API key provided"))
+            XCTAssertEqual(failure.errorDescription, "HTTP 401：Incorrect API key provided")
+        }
+    }
 }
