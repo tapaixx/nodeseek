@@ -125,6 +125,7 @@ extension PostDetailViewController {
         updateReplyContext(for: mode)
         replyEditorBackdrop.isHidden = false
         replyEditorContainer.isHidden = false
+        updateReplyEditorSize()
         view.bringSubviewToFront(replyEditorBackdrop)
         view.bringSubviewToFront(replyEditorContainer)
         replyEditorContainer.setNeedsLayout()
@@ -136,6 +137,28 @@ extension PostDetailViewController {
         } else {
             AppLog.warning(.postDetail, "回复编辑器已展示但 view.window 为空，未请求键盘")
         }
+    }
+
+    func updateReplyEditorSize() {
+        guard !replyEditorContainer.isHidden else { return }
+        replyPreviewButton.isEnabled = replyTextView.isEditable && Self.trimmedNonEmpty(replyTextView.text) != nil
+        let width = replyTextView.bounds.width
+        guard width > 0, let font = replyTextView.font else { return }
+        let inset = replyTextView.textContainerInset
+        let padding = inset.top + inset.bottom
+        let fitted = replyTextView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let height = ceil(min(max(fitted, 2 * font.lineHeight + padding), 8 * font.lineHeight + padding))
+        if replyTextHeight.constant != height { replyTextHeight.constant = height }
+    }
+
+    @objc func previewReply() {
+        guard let navigationController, let text = Self.trimmedNonEmpty(replyTextView.text),
+              replyTextView.isEditable else { return }
+        let preview = ReplyPreviewViewController(markdown: resolvedReplyContent(from: text),
+                                                 baseURL: resolvedDetailURL() ?? baseURL)
+        restoreReplyFocusAfterPreview = replyTextView.isFirstResponder
+        replyTextView.resignFirstResponder()
+        navigationController.pushViewController(preview, animated: true)
     }
 
     func presentReplyEditor(action: String, for comment: Comment) {
@@ -267,7 +290,7 @@ extension PostDetailViewController {
         rowStackView.accessibilityIdentifier = "post-detail-reply-context-row-\(index)"
 
         let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .footnote)
+        label.font = AppTypography.font(.footnote)
         label.textColor = .secondaryLabel
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
@@ -302,7 +325,7 @@ extension PostDetailViewController {
     @objc
     func dismissReplyEditor() {
         replyTextView.resignFirstResponder()
-        setStickerPickerVisible(false, animated: false)
+        hideReplyStickers(animated: false)
         replyEditorBackdrop.isHidden = true
         replyEditorContainer.isHidden = true
         updateReplyButtonVisibility()
@@ -359,17 +382,27 @@ extension PostDetailViewController {
 
     @objc
     func toggleStickerPicker() {
-        let shouldShow = replyStickerPickerView.isHidden
-        if shouldShow {
-            replyTextView.resignFirstResponder()
-            Task { [weak self] in
-                guard let self else { return }
-                await stickerCookieSession.prepareMediaRequest()
-                setStickerPickerVisible(true, animated: true)
-            }
+        if replyStickerLoadTask != nil || !replyStickerPickerView.isHidden {
+            hideReplyStickers(animated: true)
             return
         }
-        setStickerPickerVisible(false, animated: true)
+        guard !replyTextView.isFirstResponder || replyTextView.resignFirstResponder() else { return }
+        replyStickerLoadTask = Task { [weak self, stickerCookieSession] in
+            await stickerCookieSession.prepareMediaRequest()
+            guard !Task.isCancelled, let self else { return }
+            replyStickerLoadTask = nil
+            setStickerPickerVisible(true, animated: true)
+        }
+    }
+
+    func cancelPendingReplyStickers() {
+        replyStickerLoadTask?.cancel()
+        replyStickerLoadTask = nil
+    }
+
+    private func hideReplyStickers(animated: Bool) {
+        cancelPendingReplyStickers()
+        setStickerPickerVisible(false, animated: animated)
     }
 
     func insertStickerToken(_ token: String) {
@@ -380,33 +413,31 @@ extension PostDetailViewController {
         )
         replyTextView.text = result.text
         replyTextView.selectedRange = result.selectedRange
+        updateReplyEditorSize()
     }
 
-    func setStickerPickerVisible(_ isVisible: Bool, animated: Bool) {
-        replyStickerPickerView.isHidden = false
+    private func setStickerPickerVisible(_ isVisible: Bool, animated: Bool) {
+        guard replyStickerPickerView.isHidden == isVisible else { return }
+        replyStickerPickerView.isHidden = !isVisible
         replyStickerPickerHeightConstraint?.constant = isVisible ? 260 : 0
         replyStickerButton.tintColor = isVisible ? .systemBlue : nil
 
-        let animations = {
-            self.replyStickerPickerView.alpha = isVisible ? 1 : 0
-            self.view.layoutIfNeeded()
-        }
-
-        let completion: (Bool) -> Void = { _ in
-            self.replyStickerPickerView.isHidden = isVisible == false
-        }
-
         if animated {
-            UIView.animate(
-                withDuration: 0.22,
-                delay: 0,
-                options: [.curveEaseInOut, .beginFromCurrentState],
-                animations: animations,
-                completion: completion
-            )
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.view.layoutIfNeeded()
+            }
         } else {
-            animations()
-            completion(true)
+            view.layoutIfNeeded()
         }
+    }
+}
+
+extension PostDetailViewController: UITextViewDelegate {
+    func textViewDidChange(_ textView: UITextView) {
+        updateReplyEditorSize()
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        hideReplyStickers(animated: false)
     }
 }

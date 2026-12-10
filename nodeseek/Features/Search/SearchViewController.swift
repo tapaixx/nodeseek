@@ -67,11 +67,7 @@ final class SearchViewController: UIViewController {
         configuration.imagePadding = 4
         configuration.baseForegroundColor = .label
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = AppTypography.font(basePointSize: 15, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 15, weight: .semibold))
 
         let button = UIButton(type: .system)
         button.configuration = configuration
@@ -149,11 +145,7 @@ final class SearchViewController: UIViewController {
         configuration.background.cornerRadius = 12
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
         configuration.titleLineBreakMode = .byTruncatingTail
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = AppTypography.font(basePointSize: 15, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 15, weight: .semibold))
 
         let button = UIButton(type: .system)
         button.configuration = configuration
@@ -225,11 +217,7 @@ final class SearchViewController: UIViewController {
         configuration.title = NSLocalizedString("清空", tableName: "Search", comment: "")
         configuration.baseForegroundColor = .secondaryLabel
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = AppTypography.font(basePointSize: 14, weight: .regular)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 14, weight: .regular))
 
         let button = UIButton(type: .system)
         button.configuration = configuration
@@ -249,11 +237,7 @@ final class SearchViewController: UIViewController {
         configuration.imagePadding = 2
         configuration.baseForegroundColor = .secondaryLabel
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 0)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = AppTypography.font(basePointSize: 14, weight: .regular)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 14, weight: .regular))
 
         let button = UIButton(type: .system)
         button.configuration = configuration
@@ -303,7 +287,7 @@ final class SearchViewController: UIViewController {
     }()
 
     private let listView: PostListView = {
-        let view = PostListView()
+        let view = PostListView(showsCategory: true)
         view.isHidden = true
         view.translatesAutoresizingMaskIntoConstraints = false
         return view
@@ -353,6 +337,9 @@ final class SearchViewController: UIViewController {
         keyboardDismissCoordinator = KeyboardDismissCoordinator(rootView: view, backgrounds: [view] + listView.keyboardDismissBackgrounds + userResultsView.keyboardDismissBackgrounds)
         setupUI()
         NotificationCenter.default.addObserver(self, selector: #selector(refreshTextSize), name: AppTextSizeSettings.didChangeNotification, object: nil)
+        listView.onOpenAuthorPreview = { [weak self] profile in
+            self?.navigationController?.pushViewController(profile, animated: true)
+        }
         let rememberedCategory = searchPreferenceStore.category()
         applySelectedCategory(categories.contains(rememberedCategory) ? rememberedCategory : .all)
         applyScope(.post)
@@ -491,8 +478,8 @@ final class SearchViewController: UIViewController {
             historySeparatorView.topAnchor.constraint(equalTo: recentSearchesContainerView.bottomAnchor, constant: 10),
             historySeparatorView.heightAnchor.constraint(equalToConstant: 0.5),
 
-            listView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            listView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            listView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            listView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             listView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             userResultsView.leadingAnchor.constraint(equalTo: view.leadingAnchor),

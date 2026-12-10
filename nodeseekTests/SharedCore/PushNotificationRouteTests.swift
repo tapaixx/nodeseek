@@ -65,6 +65,7 @@ struct PushNotificationRouteTests {
         for address in [
             "https://www.nodeseek.com/space/1#/atMe",
             "https://www.nodeseek.com/notification#/replyExtra",
+            "https://www.nodeseek.com/notification#/message?mode=talking&to=123",
         ] {
             let url = try #require(URL(string: address))
             #expect(PushNotificationRoute(userInfo: ["type": "system", "url": address])
@@ -82,49 +83,45 @@ struct PushNotificationRouteTests {
         ]) == .messageList)
     }
 
-    @Test func mapsSystemReminderToHiddenHeaderWebPage() throws {
-        let route = try #require(PushNotificationRoute(userInfo: [
-            "type": "inbox",
-            "url": "https://www.nodeseek.com/notification#/message?mode=talk&to=5230",
-        ]))
-        guard case let .webPage(url, title) = route else {
-            Issue.record("expected webPage")
-            return
-        }
-        #expect(url.absoluteString == "https://www.nodeseek.com/notification#/message?mode=talk&to=5230")
-        #expect(title == "私信")
-    }
-
     @Test func unknownTypeDoesNotNavigate() {
         #expect(PushNotificationRoute(userInfo: ["type": "other", "raw_text": "奇怪的通知"]) == .bannerOnly)
         #expect(PushNotificationRoute(userInfo: ["type": "unknown"]) == .bannerOnly)
     }
 
-    @Test func mapsOfficialPrivateMessage() throws {
-        let route = try #require(PushNotificationRoute(userInfo: [
-            "type": "message",
-            "author": "ICMP不可达喵",
-            "url": "https://www.nodeseek.com/notification#/message?mode=talk&to=28302",
-        ]))
-        guard case let .webPage(url, title) = route else {
-            Issue.record("expected webPage for private message")
-            return
-        }
-        #expect(url.absoluteString == "https://www.nodeseek.com/notification#/message?mode=talk&to=28302")
-        #expect(title == "私信")
+    @Test(arguments: ["message", "dm", "inbox", "notification", "system", "other", "unknown"])
+    func opensNativeConversationForTalkURL(type: String) {
+        #expect(PushNotificationRoute(userInfo: [
+            "type": type,
+            "author": "聊天用户",
+            "url": "https://www.nodeseek.com/notification#/message?to=28302&mode=talk",
+        ]) == .directMessage(peerID: 28302, name: "聊天用户"))
     }
 
-    @Test func mapsLegacyOtherPrivateMessageByTalkURL() throws {
-        let route = try #require(PushNotificationRoute(userInfo: [
-            "type": "other",
-            "url": "https://www.nodeseek.com/notification#/message?mode=talk&to=28302",
-            "raw_text": "ICMP不可达喵给你发了一条私信，点击查看",
-        ]))
-        guard case let .webPage(url, title) = route else {
-            Issue.record("expected webPage for legacy other private message")
-            return
-        }
-        #expect(url.absoluteString == "https://www.nodeseek.com/notification#/message?mode=talk&to=28302")
-        #expect(title == "私信")
+    @Test(arguments: ["mode=talk", "mode=talk&to=0", "mode=talk&to=abc", "mode=list"])
+    func opensMessageListWithoutPeer(query: String) {
+        #expect(PushNotificationRoute(userInfo: [
+            "type": "system", "url": "https://www.nodeseek.com/notification#/message?\(query)",
+        ]) == .messageList)
+    }
+
+    @Test func recognizesDirectMessagePushSender() {
+        let talk = "https://www.nodeseek.com/notification#/message?mode=talk&to=28302"
+        #expect(PushNotificationRoute.directMessageTarget(from: ["type": "message", "url": talk]) == .peer(28302))
+        // 旧版 ns-apns 把私信标成 other，靠对话链接识别。
+        #expect(PushNotificationRoute.directMessageTarget(from: ["type": "other", "url": talk]) == .peer(28302))
+        #expect(PushNotificationRoute.directMessageTarget(from: ["type": "dm"]) == .unknownPeer)
+        #expect(PushNotificationRoute.directMessageTarget(from: [
+            "type": "message", "url": "https://www.nodeseek.com/notification#/message?mode=talk",
+        ]) == .unknownPeer)
+    }
+
+    @Test func otherPushesAreNotDirectMessages() {
+        #expect(PushNotificationRoute.directMessageTarget(from: [
+            "type": "reply", "url": "https://www.nodeseek.com/post-1-1#3",
+        ]) == nil)
+        #expect(PushNotificationRoute.directMessageTarget(from: ["type": "checkin"]) == nil)
+        #expect(PushNotificationRoute.directMessageTarget(from: [
+            "type": "other", "url": "https://example.com/notification#/message?mode=talk&to=1",
+        ]) == nil)
     }
 }

@@ -43,11 +43,11 @@ enum ProbeStyle {
     static let cardRadius: CGFloat = 20
 
     static func mono(_ size: CGFloat, _ weight: UIFont.Weight = .regular) -> UIFont {
-        .monospacedSystemFont(ofSize: size, weight: weight)
+        AppTypography.monospacedFont(exactPointSize: size, weight: weight)
     }
 
     static func digits(_ size: CGFloat, _ weight: UIFont.Weight = .heavy) -> UIFont {
-        .monospacedDigitSystemFont(ofSize: size, weight: weight)
+        AppTypography.monospacedDigitFont(exactPointSize: size, weight: weight)
     }
 
     /// “0.9%” 这类数字加较小单位。
@@ -57,7 +57,7 @@ enum ProbeStyle {
         ])
         if value != "—" {
             text.append(NSAttributedString(string: unit, attributes: [
-                .font: UIFont.systemFont(ofSize: size * 0.45, weight: .bold), .foregroundColor: color,
+                .font: AppTypography.font(exactPointSize: size * 0.45, weight: .bold), .foregroundColor: color,
             ]))
         }
         return text
@@ -68,7 +68,6 @@ enum ProbeStyle {
         label.font = font
         label.textColor = color
         label.numberOfLines = lines
-        label.adjustsFontForContentSizeCategory = false
         return label
     }
 }
@@ -242,7 +241,7 @@ final class ProbeSegmentMeterView: UIView {
 final class ProbeStatusView: UIView {
     private let dot = UIView()
     private let halo = UIView()
-    private let label = ProbeStyle.label(.systemFont(ofSize: 12, weight: .semibold), .secondaryLabel)
+    private let label = ProbeStyle.label(AppTypography.font(exactPointSize: 12, weight: .semibold), .secondaryLabel)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -358,7 +357,7 @@ final class ProbeFilterChipsView: UIView {
             config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
             config.baseBackgroundColor = isOn ? .label : ProbeStyle.card
             let title = NSMutableAttributedString(string: filter.title, attributes: [
-                .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
+                .font: AppTypography.font(exactPointSize: 13, weight: .semibold),
                 .foregroundColor: isOn ? UIColor.systemBackground : UIColor.label,
             ])
             title.append(NSAttributedString(string: " \(counts[filter] ?? 0)", attributes: [
@@ -390,7 +389,7 @@ final class ProbeFilterChipsView: UIView {
         config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 4, bottom: 6, trailing: 0)
         if showsTitle {
             config.attributedTitle = AttributedString(sort.title, attributes: AttributeContainer([
-                .font: UIFont.systemFont(ofSize: 13, weight: .medium),
+                .font: AppTypography.font(exactPointSize: 13, weight: .medium),
             ]))
         } else {
             config.image = UIImage(systemName: "arrow.up.arrow.down")

@@ -31,6 +31,9 @@ final class NotificationViewController: UIViewController {
     private var browserButton: UIBarButtonItem?
     private var markAllButton: UIBarButtonItem?
     private var isMarkingAllRead = false
+    private var pendingReadIDs: [NodeSeekNotificationTab: Set<Int>] = [:]
+    /// 服务端已确认已读的记录。已读提交前发出的列表请求可能晚到，写入时据此保持已读，避免红点重现。
+    private var confirmedReadIDs: [NodeSeekNotificationTab: Set<Int>] = [:]
 
     private var selectedTab: NodeSeekNotificationTab
     private var displayMode: DisplayMode = .content
@@ -40,19 +43,23 @@ final class NotificationViewController: UIViewController {
     private var loadedTabs: Set<NodeSeekNotificationTab> = []
     private var unreadCount: NodeSeekNotificationUnreadCount = .zero
     private var currentUserID: Int?
+    private var unreadCountToken = 0
     private var loadToken = 0
     private var hasAppeared = false
+    private let directMessages: DirectMessageLoading?
 
     init(
         initialTab: NodeSeekNotificationTab = .atMe,
         client: NodeSeekNotificationClientProtocol? = nil,
         currentAccountStore: CurrentAccountStore = .shared,
-        isLoggedIn: (@MainActor () async -> Bool)? = nil
+        isLoggedIn: (@MainActor () async -> Bool)? = nil,
+        directMessages: DirectMessageLoading? = nil
     ) {
         self.isLoggedIn = isLoggedIn ?? { await TabLayoutAccountGate.isLoggedIn() }
         self.selectedTab = initialTab
         self.client = client ?? SharedNotificationClient.shared
         self.currentAccountStore = currentAccountStore
+        self.directMessages = directMessages
         super.init(nibName: nil, bundle: nil)
         title = "通知"
     }
@@ -70,14 +77,45 @@ final class NotificationViewController: UIViewController {
             object: nil
         )
         NotificationCenter.default.addObserver(self, selector: #selector(messagesReceived), name: AppMessageCenter.didReceive, object: nil)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(remoteNotificationDidArrive),
+            name: .nodeSeekRemoteNotificationDidArrive,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(messageConversationDidChange),
+            name: DirectMessageViewController.conversationDidChange,
+            object: nil
+        )
         setupUI()
+        updateStateTextSize()
         loadCurrentUserID()
         loadUnreadCount()
         loadSelectedTab(showLoading: true)
     }
 
     @objc private func appTextSizeDidChange() {
+        updateStateTextSize()
         tableView.reloadData()
+    }
+
+    private func updateStateTextSize() {
+        emptyLabel.font = AppTypography.font(.subheadline)
+        loadingView.updateTextSize()
+        loginPromptView.updateTextSize()
+        errorView.updateTextSize()
+    }
+
+    /// 前台收到推送：正在显示时静默刷新计数和当前列表。其他分类的缓存作废，切过去时重新加载。
+    /// 不在屏幕上时回到本页会经 viewWillAppear 刷新。
+    @objc private func remoteNotificationDidArrive() {
+        loadedTabs = loadedTabs.intersection([selectedTab])
+        guard isViewLoaded, view.window != nil else { return }
+        AppLog.info(.service, "[通知已读] 前台收到推送，刷新通知 selected=\(selectedTab.title)")
+        loadUnreadCount()
+        loadSelectedTab(showLoading: false)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -129,8 +167,8 @@ final class NotificationViewController: UIViewController {
             segmentedControl.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             segmentedControl.centerYAnchor.constraint(equalTo: segmentedContainer.centerYAnchor),
 
-            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             tableView.topAnchor.constraint(equalTo: segmentedContainer.bottomAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
@@ -164,7 +202,7 @@ final class NotificationViewController: UIViewController {
             target: self,
             action: #selector(markAllReadTapped)
         )
-        markAllButton.accessibilityLabel = "全部标为已读"
+        markAllButton.accessibilityLabel = NSLocalizedString("全部标为已读", comment: "")
         self.markAllButton = markAllButton
 
         navigationItem.rightBarButtonItems = [markAllButton, browserButton]
@@ -196,10 +234,8 @@ final class NotificationViewController: UIViewController {
     }
 
     private func configureEmptyLabel() {
-        emptyLabel.font = .preferredFont(forTextStyle: .subheadline)
         emptyLabel.textColor = .secondaryLabel
         emptyLabel.textAlignment = .center
-        emptyLabel.adjustsFontForContentSizeCategory = true
         emptyLabel.numberOfLines = 0
     }
 
@@ -217,9 +253,12 @@ final class NotificationViewController: UIViewController {
         publishUpdate: Bool = true,
         postReadStateChangeOnFailure: Bool = false
     ) {
+        unreadCountToken += 1
+        let token = unreadCountToken
         Task { [weak self] in
             guard let self else { return }
             await refreshUnreadCount(
+                token: token,
                 publishUpdate: publishUpdate,
                 postReadStateChangeOnFailure: postReadStateChangeOnFailure
             )
@@ -227,22 +266,48 @@ final class NotificationViewController: UIViewController {
     }
 
     private func refreshUnreadCount(
+        token: Int,
         publishUpdate: Bool,
         postReadStateChangeOnFailure: Bool
     ) async {
         do {
             let loadedUnreadCount = try await client.loadUnreadCount()
-            unreadCount = loadedUnreadCount
-            updateSegmentTitles()
-            updateMarkAllButton()
-            if publishUpdate {
-                NodeSeekNotificationUnreadCountEvent.post(loadedUnreadCount)
-            }
+            guard token == unreadCountToken else { return }
+            applyServerUnreadCount(loadedUnreadCount, publishUpdate: publishUpdate)
         } catch {
+            guard token == unreadCountToken else { return }
             if postReadStateChangeOnFailure {
                 postNotificationReadStateChange()
             }
-            AppLog.debug(.account, "通知未读数加载失败: \(error.localizedDescription)")
+            AppLog.warning(.service, "\(NotificationReadTrace.label) 未读数刷新失败: \(error.localizedDescription)")
+        }
+    }
+
+    private func applyServerUnreadCount(_ loadedUnreadCount: NodeSeekNotificationUnreadCount, publishUpdate: Bool = true) {
+        AppLog.info(.service, "\(NotificationReadTrace.label) 应用未读数 selected=\(selectedTab.title), local={\(unreadCount.debugSummary)}, server={\(loadedUnreadCount.debugSummary)}")
+        unreadCount = loadedUnreadCount
+        updateSegmentTitles()
+        updateMarkAllButton()
+        if publishUpdate {
+            NodeSeekNotificationUnreadCountEvent.post(loadedUnreadCount)
+        }
+    }
+
+    /// 提交报错不代表服务端没处理（例如 WebKit 拿不到脚本返回值），先查一次未读数再决定是否提示。
+    /// 返回服务端已无未读的分类；查询失败时返回空集，按失败提示原错误。
+    private func tabsClearedOnServer(after failedTabs: [NodeSeekNotificationTab]) async -> (cleared: Set<NodeSeekNotificationTab>, count: NodeSeekNotificationUnreadCount?) {
+        guard !failedTabs.isEmpty else { return ([], nil) }
+        unreadCountToken += 1
+        let token = unreadCountToken
+        do {
+            let serverCount = try await client.loadUnreadCount()
+            let cleared = Set(failedTabs.filter { serverCount.count(for: $0) == 0 })
+            AppLog.info(.service, "\(NotificationReadTrace.label) 失败后核对未读数 failed=\(failedTabs.map(\.title)), cleared=\(cleared.map(\.title)), server={\(serverCount.debugSummary)}")
+            // 期间有更新的未读数请求时，只用来判断是否清零，不覆盖界面计数。
+            return (cleared, token == unreadCountToken ? serverCount : nil)
+        } catch {
+            AppLog.warning(.service, "\(NotificationReadTrace.label) 失败后核对未读数失败: \(error.localizedDescription)")
+            return ([], nil)
         }
     }
 
@@ -270,15 +335,20 @@ final class NotificationViewController: UIViewController {
                 case .atMe:
                     let records = try await client.loadAtMe()
                     guard token == loadToken, tab == selectedTab else { return }
-                    atMeRecords = records
+                    atMeRecords = keepingConfirmedReads(records, tab: tab)
                 case .reply:
                     let records = try await client.loadReplies()
                     guard token == loadToken, tab == selectedTab else { return }
-                    replyRecords = records
+                    replyRecords = keepingConfirmedReads(records, tab: tab)
                 case .message:
                     let records = try await client.loadMessageConversations()
                     guard token == loadToken, tab == selectedTab else { return }
-                    messageRecords = records
+                    let confirmed = confirmedReadIDs[.message, default: []]
+                    messageRecords = records.map { record in
+                        var updated = record
+                        if confirmed.contains(record.maxID) { updated.markViewed() }
+                        return updated
+                    }
                 }
                 loadedTabs.insert(tab)
                 finishLoading(tab: tab, token: token)
@@ -286,6 +356,19 @@ final class NotificationViewController: UIViewController {
                 guard !Task.isCancelled, !UserFacingError.isCancellation(error) else { return }
                 showError(UserFacingError.message(for: error, fallback: "通知加载失败，请稍后刷新。"), tab: tab, token: token)
             }
+        }
+    }
+
+    private func keepingConfirmedReads(
+        _ records: [NodeSeekNotificationRecord],
+        tab: NodeSeekNotificationTab
+    ) -> [NodeSeekNotificationRecord] {
+        let confirmed = confirmedReadIDs[tab, default: []]
+        guard !confirmed.isEmpty else { return records }
+        return records.map { record in
+            var updated = record
+            if confirmed.contains(record.id) { updated.markViewed() }
+            return updated
         }
     }
 
@@ -431,44 +514,89 @@ final class NotificationViewController: UIViewController {
     }
 
     @objc private func markAllReadTapped() {
+        NotificationReadTrace.$id.withValue(UUID().uuidString) {
+            AppLog.info(.service, "\(NotificationReadTrace.label) 点击全部已读 scope=所有分类, selected=\(selectedTab.title), busy=\(isMarkingAllRead), before={\(unreadCount.debugSummary)}")
+            markAllRead()
+        }
+    }
+
+    private func markAllRead() {
         guard !isMarkingAllRead else { return }
-        BottomToast.show("正在标记已读…", style: .progress, in: view)
+        BottomToast.show(NSLocalizedString("正在标记已读…", comment: ""), style: .progress, in: view)
         isMarkingAllRead = true
         updateMarkAllButton()
-        let tab = selectedTab
-        let previousUnreadCount = unreadCount
-        let previousAtMeRecords = atMeRecords
-        let previousReplyRecords = replyRecords
-        let previousMessageRecords = messageRecords
-
-        markAllLocally(tab: tab)
         Task { [weak self] in
             guard let self else { return }
             defer {
                 isMarkingAllRead = false
                 updateMarkAllButton()
             }
-            do {
-                try await client.markAllViewed(tab: tab)
-                BottomToast.show("已全部标为已读", in: view)
-                refreshUnreadCountAfterReadStateChange()
-            } catch {
-                unreadCount = previousUnreadCount
-                atMeRecords = previousAtMeRecords
-                replyRecords = previousReplyRecords
-                messageRecords = previousMessageRecords
-                updateSegmentTitles()
-                updateMarkAllButton()
-                if selectedTab == tab {
-                    tableView.reloadData()
+            let tabs = await tabsToMarkAllRead()
+            var failedTabs: [(tab: NodeSeekNotificationTab, error: Error)] = []
+            // 官网按分类提交；即使一类失败，仍继续处理剩余分类。
+            for tab in tabs {
+                do {
+                    try await client.markAllViewed(tab: tab)
+                    markAllLocally(tab: tab)
+                } catch {
+                    // 单个请求被取消只算这一类失败，其余分类照常提交，最后仍刷新计数。
+                    failedTabs.append((tab, error))
+                    AppLog.warning(.service, "\(NotificationReadTrace.label) 分类已读失败 tab=\(tab.title)")
                 }
-                guard !Task.isCancelled, !UserFacingError.isCancellation(error) else { return }
-                BottomToast.show(UserFacingError.message(for: error, fallback: "通知操作未完成，请刷新查看。"), style: .failure, in: view)
             }
+            let cleared = await tabsClearedOnServer(after: failedTabs.map(\.tab)).cleared
+            cleared.forEach { markAllLocally(tab: $0) }
+            let failures = failedTabs.filter { !cleared.contains($0.tab) }.map { failure in
+                String.localizedStringWithFormat(
+                    NSLocalizedString("notification.markAll.failure", comment: ""),
+                    NSLocalizedString(failure.tab.title, comment: "通知分类"),
+                    NotificationMarkViewedFailureMessage.toast(for: failure.error)
+                )
+            }
+            AppLog.info(.service, "\(NotificationReadTrace.label) 全部已读提交完成 failed=\(failures.count), local={\(unreadCount.debugSummary)}")
+            if failures.isEmpty {
+                BottomToast.show(NSLocalizedString("已全部标为已读", comment: ""), in: view)
+            } else {
+                BottomToast.show(failures.joined(separator: "\n"), style: .failure, in: view, duration: 8)
+            }
+            refreshUnreadCountAfterReadStateChange()
+        }
+    }
+
+    /// 以点击时的服务端未读数决定提交哪些分类，本地计数可能已过期。
+    /// 本地列表仍有未读行的分类也提交，否则切回该分类还会看到红点。
+    /// 查询失败或各分类都为 0 时提交全部分类，兜底服务端计数与列表不一致的情况。
+    private func tabsToMarkAllRead() async -> [NodeSeekNotificationTab] {
+        let allTabs = NodeSeekNotificationTab.allCases
+        // 让点击前发出的未读数请求失效，避免旧结果晚到后覆盖已读结果。
+        unreadCountToken += 1
+        do {
+            let serverCount = try await client.loadUnreadCount()
+            let unreadTabs = allTabs.filter { serverCount.count(for: $0) > 0 || hasCachedUnreadRows(tab: $0) }
+            let tabs = unreadTabs.isEmpty ? Array(allTabs) : unreadTabs
+            AppLog.info(.service, "\(NotificationReadTrace.label) 全部已读分类 server={\(serverCount.debugSummary)}, tabs=\(tabs.map(\.title))")
+            return tabs
+        } catch {
+            AppLog.warning(.service, "\(NotificationReadTrace.label) 未读数查询失败，提交全部分类: \(error.localizedDescription)")
+            return Array(allTabs)
+        }
+    }
+
+    private func hasCachedUnreadRows(tab: NodeSeekNotificationTab) -> Bool {
+        guard loadedTabs.contains(tab) else { return false }
+        switch tab {
+        case .atMe: return atMeRecords.contains { !$0.isViewed }
+        case .reply: return replyRecords.contains { !$0.isViewed }
+        case .message: return messageRecords.contains { !$0.isViewed }
         }
     }
 
     private func markAllLocally(tab: NodeSeekNotificationTab) {
+        switch tab {
+        case .atMe: confirmedReadIDs[tab, default: []].formUnion(atMeRecords.map(\.id))
+        case .reply: confirmedReadIDs[tab, default: []].formUnion(replyRecords.map(\.id))
+        case .message: confirmedReadIDs[tab, default: []].formUnion(messageRecords.map(\.maxID))
+        }
         switch tab {
         case .atMe:
             atMeRecords = atMeRecords.map { record in
@@ -498,58 +626,70 @@ final class NotificationViewController: UIViewController {
     }
 
     private func markRead(
-        id: Int,
+        ids: [Int],
         tab: NodeSeekNotificationTab,
-        rollbackOnFailure: Bool,
         showFailure: Bool
     ) {
         let previousUnreadCount = unreadCount
-        guard markRecordLocally(id: id, tab: tab) else { return }
-        if showFailure { BottomToast.show("正在标记已读…", style: .progress, in: view) }
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await client.markViewed(ids: [id], tab: tab)
-                if showFailure { BottomToast.show("已标为已读", in: view) }
-                refreshUnreadCountAfterReadStateChange()
-            } catch {
-                if rollbackOnFailure {
-                    unmarkRecordLocally(id: id, tab: tab)
-                    unreadCount = previousUnreadCount
-                    updateSegmentTitles()
-                    updateMarkAllButton()
-                    if selectedTab == tab {
-                        tableView.reloadData()
+        let traceID = UUID().uuidString
+        let source = showFailure ? "行内按钮" : "打开通知"
+        AppLog.info(.service, "[通知已读] trace=\(traceID) \(source) tab=\(tab.title), records=\(ids), before={\(previousUnreadCount.debugSummary)}")
+        // 只提交尚未在途的记录，避免同一条重复提交。
+        let submitIDs = ids.filter { pendingReadIDs[tab, default: []].insert($0).inserted }
+        guard !submitIDs.isEmpty else {
+            AppLog.info(.service, "[通知已读] trace=\(traceID) 跳过重复提交")
+            return
+        }
+        if showFailure { BottomToast.show(NSLocalizedString("正在标记已读…", comment: ""), style: .progress, in: view) }
+        NotificationReadTrace.$id.withValue(traceID) {
+            Task { [weak self] in
+                guard let self else { return }
+                defer { submitIDs.forEach { self.pendingReadIDs[tab]?.remove($0) } }
+                do {
+                    try await client.markViewed(ids: submitIDs, tab: tab)
+                    confirmedReadIDs[tab, default: []].formUnion(submitIDs)
+                    submitIDs.forEach { markRecordLocally(id: $0, tab: tab) }
+                    AppLog.info(.service, "\(NotificationReadTrace.label) 本地已读 records=\(submitIDs), after={\(unreadCount.debugSummary)}")
+                    if showFailure { BottomToast.show("已标为已读", in: view) }
+                    refreshUnreadCountAfterReadStateChange()
+                } catch {
+                    AppLog.warning(.service, "\(NotificationReadTrace.label) 单条已读失败，核对未读数")
+                    let check = await tabsClearedOnServer(after: [tab])
+                    if let serverCount = check.count { applyServerUnreadCount(serverCount) }
+                    if check.cleared.contains(tab) {
+                        // 整个分类已无未读，这几条必然已读，按成功处理。
+                        confirmedReadIDs[tab, default: []].formUnion(submitIDs)
+                        submitIDs.forEach { markRecordLocally(id: $0, tab: tab) }
+                        if showFailure { BottomToast.show("已标为已读", in: view) }
+                        markCurrentAccountNotificationStateStale()
+                        return
                     }
-                } else {
-                    loadUnreadCount()
-                }
-                if showFailure, !Task.isCancelled, !UserFacingError.isCancellation(error) {
-                    BottomToast.show(UserFacingError.message(for: error, fallback: "通知操作未完成，请刷新查看。"), style: .failure, in: view)
+                    if showFailure, !Task.isCancelled, !UserFacingError.isCancellation(error) {
+                        BottomToast.show(NotificationMarkViewedFailureMessage.toast(for: error), style: .failure, in: view, duration: 8)
+                    }
                 }
             }
         }
     }
 
-    @discardableResult
-    private func markRecordLocally(id: Int, tab: NodeSeekNotificationTab) -> Bool {
+    private func markRecordLocally(id: Int, tab: NodeSeekNotificationTab) {
         switch tab {
         case .atMe:
             guard let index = atMeRecords.firstIndex(where: { $0.id == id }),
                   atMeRecords[index].isViewed == false else {
-                return false
+                return
             }
             atMeRecords[index].markViewed()
         case .reply:
             guard let index = replyRecords.firstIndex(where: { $0.id == id }),
                   replyRecords[index].isViewed == false else {
-                return false
+                return
             }
             replyRecords[index].markViewed()
         case .message:
             guard let index = messageRecords.firstIndex(where: { $0.maxID == id }),
                   messageRecords[index].isViewed == false else {
-                return false
+                return
             }
             messageRecords[index].markViewed()
         }
@@ -560,27 +700,16 @@ final class NotificationViewController: UIViewController {
         if selectedTab == tab {
             tableView.reloadData()
         }
-        return true
-    }
-
-    private func unmarkRecordLocally(id: Int, tab: NodeSeekNotificationTab) {
-        switch tab {
-        case .atMe:
-            guard let index = atMeRecords.firstIndex(where: { $0.id == id }) else { return }
-            atMeRecords[index].viewed = 0
-        case .reply:
-            guard let index = replyRecords.firstIndex(where: { $0.id == id }) else { return }
-            replyRecords[index].viewed = 0
-        case .message:
-            guard let index = messageRecords.firstIndex(where: { $0.maxID == id }) else { return }
-            messageRecords[index].viewed = 0
-        }
     }
 
     private func openNotificationRecord(_ record: NodeSeekNotificationRecord, tab: NodeSeekNotificationTab) {
-        if record.isViewed == false {
-            markRead(id: record.id, tab: tab, rollbackOnFailure: false, showFailure: false)
+        let ids = unreadRecordIDs(samePostAs: record, tab: tab)
+        if ids.isEmpty {
+            AppLog.info(.service, "[通知已读] 同帖没有未读记录，跳过提交 tab=\(tab.title), record=\(record.id), local={\(unreadCount.debugSummary)}")
+        } else {
+            markRead(ids: ids, tab: tab, showFailure: false)
         }
+        markPairedRecordsRead(for: record, from: tab)
         let detailViewController = PostDetailRouter.createModule(
             post: record.postSummary,
             page: record.commentPage,
@@ -596,22 +725,72 @@ final class NotificationViewController: UIViewController {
         )
     }
 
-    private func openMessageConversation(_ record: NodeSeekMessageConversationRecord) {
-        if record.isViewed == false {
-            markRead(id: record.maxID, tab: .message, rollbackOnFailure: false, showFailure: false)
+    /// 打开帖子即读到了同帖里的所有 @ 或回复，同帖的未读通知一并标为已读。
+    /// 点开的这条即使已读，也要收集同帖其他未读。
+    private func unreadRecordIDs(samePostAs record: NodeSeekNotificationRecord, tab: NodeSeekNotificationTab) -> [Int] {
+        let records: [NodeSeekNotificationRecord]
+        switch tab {
+        case .atMe: records = atMeRecords
+        case .reply: records = replyRecords
+        case .message: return record.isViewed ? [] : [record.id]
         }
+        let others = records.filter { $0.postID == record.postID && $0.id != record.id && !$0.isViewed }.map(\.id)
+        return (record.isViewed ? [] : [record.id]) + others
+    }
+
+    /// 同一条评论可能同时产生「@我」和「回复主题」两条通知，打开其中一条即读到了这条评论，另一条一并标为已读。
+    /// 另一分类可能还没加载过，有未读时现查一次列表，只匹配同一评论，同帖其他楼层保持未读。
+    private func markPairedRecordsRead(for record: NodeSeekNotificationRecord, from tab: NodeSeekNotificationTab) {
+        let pairedTab: NodeSeekNotificationTab
+        switch tab {
+        case .atMe: pairedTab = .reply
+        case .reply: pairedTab = .atMe
+        case .message: return
+        }
+        guard unreadCount.count(for: pairedTab) > 0 || hasCachedUnreadRows(tab: pairedTab) else { return }
         Task { [weak self] in
             guard let self else { return }
-            guard let uid = await currentAccountStore.snapshot()?.account.nodeSeekUID else {
-                showErrorMessage("请先登录后使用私信")
+            let records: [NodeSeekNotificationRecord]
+            do {
+                records = pairedTab == .atMe ? try await client.loadAtMe() : try await client.loadReplies()
+            } catch {
+                AppLog.warning(.service, "[通知已读] 查询配对通知失败 tab=\(pairedTab.title), post=\(record.postID), comment=\(record.commentID): \(error.localizedDescription)")
                 return
             }
-            navigationController?.pushViewController(MessageConversationViewController(
-                participantID: record.participantID(currentUserID: uid),
-                participantName: record.participantName(currentUserID: uid),
-                currentAccountStore: currentAccountStore
-            ), animated: true)
+            let ids = records
+                .filter { $0.postID == record.postID && $0.commentID == record.commentID && !$0.isViewed }
+                .map(\.id)
+                .filter { confirmedReadIDs[pairedTab, default: []].contains($0) == false }
+            guard !ids.isEmpty else { return }
+            AppLog.info(.service, "[通知已读] 同评论配对通知 from=\(tab.title), to=\(pairedTab.title), comment=\(record.commentID), records=\(ids)")
+            markRead(ids: ids, tab: pairedTab, showFailure: false)
         }
+    }
+
+    private func openMessageConversation(_ record: NodeSeekMessageConversationRecord) {
+        Task { [weak self] in
+            guard let self, DirectMessageRouter.activeNavigation(from: self) != nil else { return }
+            guard let identity = await currentAccountStore.directMessageIdentity() else {
+                showLogin()
+                return
+            }
+            guard record.senderID == identity.userID || record.receiverID == identity.userID else { return }
+            DirectMessageRouter.open(
+                peerID: record.participantID(currentUserID: identity.userID),
+                name: record.participantName(currentUserID: identity.userID),
+                from: self,
+                identity: identity,
+                accountStore: currentAccountStore,
+                notifications: client,
+                client: directMessages
+            )
+        }
+    }
+
+    @objc private func messageConversationDidChange() {
+        guard DirectMessageRouter.activeNavigation(from: self) != nil, isViewLoaded, view.window != nil else { return }
+        loadUnreadCount()
+        if selectedTab == .message { loadSelectedTab(showLoading: false) }
     }
 
     private func openWebURL(_ url: URL) {
@@ -667,7 +846,7 @@ extension NotificationViewController: UITableViewDataSource {
                 timeText: NodeSeekNotificationDateParser.displayText(from: record.createdAt),
                 onProfileTapped: { [weak self] in self?.openProfile(record) },
                 onMarkReadTapped: { [weak self] in
-                    self?.markRead(id: record.id, tab: .atMe, rollbackOnFailure: true, showFailure: true)
+                    self?.markRead(ids: [record.id], tab: .atMe, showFailure: true)
                 }
             )
             return cell
@@ -683,7 +862,7 @@ extension NotificationViewController: UITableViewDataSource {
                 timeText: NodeSeekNotificationDateParser.displayText(from: record.createdAt),
                 onProfileTapped: { [weak self] in self?.openProfile(record) },
                 onMarkReadTapped: { [weak self] in
-                    self?.markRead(id: record.id, tab: .reply, rollbackOnFailure: true, showFailure: true)
+                    self?.markRead(ids: [record.id], tab: .reply, showFailure: true)
                 }
             )
             return cell
@@ -730,9 +909,7 @@ private final class NotificationLoadingView: UIView {
         backgroundColor = UIColor.systemBackground
 
         label.text = "加载中"
-        label.font = .preferredFont(forTextStyle: .subheadline)
         label.textColor = .secondaryLabel
-        label.adjustsFontForContentSizeCategory = true
 
         let stack = UIStackView(arrangedSubviews: [indicator, label])
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -751,6 +928,10 @@ private final class NotificationLoadingView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func updateTextSize() {
+        label.font = AppTypography.font(.subheadline)
+    }
+
     func startAnimating() {
         indicator.startAnimating()
     }
@@ -763,6 +944,9 @@ private final class NotificationLoadingView: UIView {
 /// 未登录时的通知页占位：说明 + 登录按钮。
 private final class NotificationLoginPromptView: UIStackView {
     var onLogin: (() -> Void)?
+    private let titleLabel = UILabel()
+    private let messageLabel = UILabel()
+    private let loginButton = UIButton(configuration: .filled())
 
     init() {
         super.init(frame: .zero)
@@ -777,19 +961,13 @@ private final class NotificationLoginPromptView: UIStackView {
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 34, weight: .regular)
         iconView.tintColor = .tertiaryLabel
 
-        let titleLabel = UILabel()
         titleLabel.text = "登录后查看通知"
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.textColor = ReadingColors.text
-        titleLabel.adjustsFontForContentSizeCategory = true
 
-        let messageLabel = UILabel()
         messageLabel.text = "@我、回复和私信都需要登录"
-        messageLabel.font = .preferredFont(forTextStyle: .subheadline)
         messageLabel.textColor = .secondaryLabel
         messageLabel.textAlignment = .center
         messageLabel.numberOfLines = 0
-        messageLabel.adjustsFontForContentSizeCategory = true
 
         var configuration = UIButton.Configuration.filled()
         configuration.title = "登录"
@@ -797,7 +975,8 @@ private final class NotificationLoginPromptView: UIStackView {
         configuration.baseForegroundColor = .systemBackground
         configuration.cornerStyle = .capsule
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 24, bottom: 8, trailing: 24)
-        let loginButton = UIButton(configuration: configuration)
+        configuration.setTitleFont(AppTypography.font(.body))
+        loginButton.configuration = configuration
         loginButton.accessibilityIdentifier = "notification-login-button"
         loginButton.addTarget(self, action: #selector(loginTapped), for: .touchUpInside)
 
@@ -811,6 +990,12 @@ private final class NotificationLoginPromptView: UIStackView {
 
     required init(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateTextSize() {
+        titleLabel.font = AppTypography.font(.headline)
+        messageLabel.font = AppTypography.font(.subheadline)
+        loginButton.setNeedsUpdateConfiguration()
     }
 
     @objc private func loginTapped() {

@@ -5,7 +5,7 @@
 
 import UIKit
 
-/// 热榜一行：排名｜标题（最多两行）＋信息行（小头像、作者 · 分类 · 时间、浏览/回复/热度）。
+/// 热榜一行：排名｜标题（最多两行）＋信息行（头像、作者 · 分类、发布时间、浏览/回复/热度）。
 final class HotListCell: UITableViewCell {
     static let reuseIdentifier = "HotListCell"
 
@@ -13,7 +13,12 @@ final class HotListCell: UITableViewCell {
         static let horizontalInset: CGFloat = 16
         static let verticalInset: CGFloat = 12
         static let rankWidth: CGFloat = 28
+        static let rankLeadingInset = horizontalInset - 4
+        static let contentLeadingInset = rankLeadingInset + rankWidth + 8
         static let avatarSize: CGFloat = 16
+        static let avatarSpacing: CGFloat = 6
+        static let timeSpacing: CGFloat = 8
+        static let statsSpacing: CGFloat = 10
     }
 
     private let avatarLoader = AvatarImageLoader.shared
@@ -57,6 +62,17 @@ final class HotListCell: UITableViewCell {
         return label
     }()
 
+    private let timeLabel: UILabel = {
+        let label = UILabel()
+        label.textColor = .secondaryLabel
+        label.isHidden = true
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        return label
+    }()
+
     private let statsLabel: UILabel = {
         let label = UILabel()
         label.textColor = .secondaryLabel
@@ -67,11 +83,12 @@ final class HotListCell: UITableViewCell {
     }()
 
     private lazy var metaRow: UIStackView = {
-        let stack = UIStackView(arrangedSubviews: [avatarImageView, metaLabel, statsLabel])
+        let stack = UIStackView(arrangedSubviews: [avatarImageView, metaLabel, timeLabel, statsLabel])
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 6
-        stack.setCustomSpacing(10, after: metaLabel)
+        stack.spacing = Layout.avatarSpacing
+        stack.setCustomSpacing(Layout.timeSpacing, after: metaLabel)
+        stack.setCustomSpacing(Layout.statsSpacing, after: timeLabel)
         return stack
     }()
 
@@ -91,14 +108,14 @@ final class HotListCell: UITableViewCell {
         separatorInset = UIEdgeInsets(top: 0, left: Layout.horizontalInset + Layout.rankWidth + 8, bottom: 0, right: 0)
 
         NSLayoutConstraint.activate([
-            rankLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Layout.horizontalInset - 4),
+            rankLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Layout.rankLeadingInset),
             rankLabel.widthAnchor.constraint(equalToConstant: Layout.rankWidth),
             rankLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
 
             avatarImageView.widthAnchor.constraint(equalToConstant: Layout.avatarSize),
             avatarImageView.heightAnchor.constraint(equalToConstant: Layout.avatarSize),
 
-            contentStack.leadingAnchor.constraint(equalTo: rankLabel.trailingAnchor, constant: 8),
+            contentStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Layout.contentLeadingInset),
             contentStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Layout.horizontalInset),
             contentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Layout.verticalInset),
             contentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Layout.verticalInset)
@@ -119,54 +136,60 @@ final class HotListCell: UITableViewCell {
         avatarImageView.image = UIImage(systemName: "person.crop.square.fill")
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory else { return }
-        applyMetaRowAxis()
-    }
-
     /// 已读标题用次级色，与首页列表一致。
-    func configure(rank: Int, entry: HotListEntry, timeText: String?, isVisited: Bool) {
+    func configure(
+        rank: Int, kind: HotListKind, entry: HotListEntry,
+        compactTimeText: String?, timeText: String?, isVisited: Bool
+    ) {
         applyFonts()
         representedPostID = String(entry.postID)
         rankLabel.text = "\(rank)"
         let isTop = rank <= 3
-        rankLabel.font = UIFont.monospacedDigitSystemFont(
-            ofSize: AppTextSizeSettings.adjustedPointSize(basePointSize: isTop ? 19 : 16),
-            weight: isTop ? .heavy : .medium
-        )
+        rankLabel.font = AppTypography.monospacedDigitFont(basePointSize: isTop ? 19 : 16, weight: isTop ? .heavy : .medium)
         rankLabel.textColor = isTop ? .label : .secondaryLabel
         titleLabel.text = entry.title
         titleLabel.textColor = isVisited ? .secondaryLabel : ReadingColors.unreadTitle
-        metaLabel.text = [entry.authorName, entry.categoryTitle, timeText]
+        let identityText = [entry.authorName, entry.categoryTitle]
             .compactMap { $0?.isEmpty == false ? $0 : nil }
             .joined(separator: " · ")
-        statsLabel.attributedText = Self.stats(entry: entry, font: metaLabel.font)
+        let fullMetadataText = [identityText, timeText]
+            .compactMap { $0?.isEmpty == false ? $0 : nil }
+            .joined(separator: " · ")
+        metaLabel.text = identityText
+        let font: UIFont = metaLabel.font
+        timeLabel.attributedText = compactTimeText.map { Self.timeWithIcon($0, font: font) }
+        timeLabel.isHidden = compactTimeText == nil
+        statsLabel.attributedText = Self.stats(entry: entry, font: font)
         accessibilityLabel = [
             HotListL10n.format("第 %ld 名", rank),
             entry.title,
-            metaLabel.text,
+            fullMetadataText,
             HotListL10n.format("浏览 %ld", entry.viewCount),
             HotListL10n.format("回复 %ld", entry.commentCount),
             HotListL10n.format("热度 %ld", Self.scoreValue(entry.score))
         ].compactMap { $0 }.joined(separator: ", ")
-        ImageLoad.url(entry.avatarURL)
-            .toAvatar(requestID: String(entry.postID))
-            .into(avatarImageView)
+        avatarLoader.loadAvatar(into: avatarImageView, postID: String(entry.postID), avatarURL: entry.avatarURL) { [weak self] result in
+            guard case .success = result, rank <= HotListWidgetStore.maxEntries, let id = entry.authorID,
+                  let thumbnail = self?.avatarImageView.image?.preparingThumbnail(of: CGSize(width: 48, height: 48)),
+                  let data = thumbnail.pngData() else { return }
+            HotListWidgetStore.shared.saveAvatar(data, for: id, kind: kind, rank: rank)
+        }
     }
 
     private func applyFonts() {
         titleLabel.font = AppTypography.listTitleFont()
-        metaLabel.font = AppTypography.font(basePointSize: 12)
+        metaLabel.font = AppTypography.listMetadataFont()
+        timeLabel.font = metaLabel.font
         statsLabel.font = metaLabel.font
-        applyMetaRowAxis()
     }
 
-    /// 辅助功能大字号下信息行放不下，改为上下排列，避免截断统计数字。
-    private func applyMetaRowAxis() {
-        let isAccessibilitySize = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        metaRow.axis = isAccessibilitySize ? .vertical : .horizontal
-        metaRow.alignment = isAccessibilitySize ? .leading : .center
+    private static func timeWithIcon(_ elapsed: String, font: UIFont) -> NSAttributedString {
+        let text = NSMutableAttributedString()
+        let color = UIColor.secondaryLabel
+        let configuration = UIImage.SymbolConfiguration(font: font, scale: .small)
+        appendSymbol("clock", configuration: configuration, color: color, to: text)
+        text.append(NSAttributedString(string: " " + elapsed, attributes: [.font: font, .foregroundColor: color]))
+        return text
     }
 
     /// 自定义接口的热度可能超出整数范围，直接转换会崩溃。
@@ -191,16 +214,21 @@ final class HotListCell: UITableViewCell {
         for (index, item) in items.enumerated() {
             let color: UIColor = item.2 ? .label : .secondaryLabel
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: item.2 ? UIFont.systemFont(ofSize: font.pointSize, weight: .semibold) : font,
+                .font: item.2 ? AppTypography.font(exactPointSize: font.pointSize, weight: .semibold) : font,
                 .foregroundColor: color
             ]
             if index > 0 { result.append(NSAttributedString(string: "  ", attributes: attributes)) }
-            if let image = UIImage(systemName: item.0, withConfiguration: configuration)?
-                .withTintColor(color, renderingMode: .alwaysOriginal) {
-                result.append(NSAttributedString(attachment: NSTextAttachment(image: image)))
-            }
+            appendSymbol(item.0, configuration: configuration, color: color, to: result)
             result.append(NSAttributedString(string: " " + item.1, attributes: attributes))
         }
         return result
+    }
+
+    private static func appendSymbol(
+        _ name: String, configuration: UIImage.SymbolConfiguration, color: UIColor, to text: NSMutableAttributedString
+    ) {
+        guard let image = UIImage(systemName: name, withConfiguration: configuration)?
+            .withTintColor(color, renderingMode: .alwaysOriginal) else { return }
+        text.append(NSAttributedString(attachment: NSTextAttachment(image: image)))
     }
 }

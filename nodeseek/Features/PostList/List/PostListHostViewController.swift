@@ -9,7 +9,7 @@ final class PostListHostViewController: UIViewController {
     let category: PostListCategoryItem
 
     private let presenter: PostListHostPresenterProtocol
-    private let listView = PostListView()
+    private let listView: PostListView
     /// 再次点按 Tab 刷新时弹出的加载提示，刷新结束时收起。
     private weak var tabRefreshToast: UIView?
 
@@ -23,6 +23,7 @@ final class PostListHostViewController: UIViewController {
         presenter: PostListHostPresenterProtocol
     ) {
         self.category = category
+        self.listView = PostListView(showsCategory: category.isAll, compactsViewCount: true)
         self.presenter = presenter
         super.init(nibName: nil, bundle: nil)
     }
@@ -41,8 +42,8 @@ final class PostListHostViewController: UIViewController {
         listView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(listView)
         NSLayoutConstraint.activate([
-            listView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            listView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            listView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            listView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             listView.topAnchor.constraint(equalTo: view.topAnchor),
             listView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
@@ -117,8 +118,17 @@ extension PostListHostViewController: PostListHostViewProtocol {
         listView.hideLoadingSkeleton()
     }
 
-    func showFirstPageError(message: String) {
-        listView.showFirstPageError(message: message)
+    func showFirstPageError(message: String, recoveryURL: URL?) {
+        listView.showFirstPageError(message: message, webAction: recoveryURL.map { url in
+            { [weak self] in
+                let page = BaseWebViewController(
+                    initialURL: url,
+                    pageTitle: NSLocalizedString("challenge.action", tableName: "PostList", comment: ""),
+                    pageHint: NSLocalizedString("challenge.returnHint", tableName: "PostList", comment: "")
+                )
+                self?.navigationController?.pushViewController(page, animated: true)
+            }
+        })
     }
 
     func hideFirstPageError() {

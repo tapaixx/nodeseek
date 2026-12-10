@@ -49,7 +49,7 @@ extension PostDetailViewController {
 
     /// 总页数取分页条里最大的页码；站点分页条会省略中间页，但总会给出最后一页。
     var totalCommentPages: Int {
-        guard let pagination = visiblePagination else { return 1 }
+        guard let pagination else { return 1 }
         let maxItemPage = pagination.items.map(\.page).max() ?? 1
         return max(maxItemPage, pagination.nextPage ?? 1, currentPage)
     }
@@ -141,8 +141,23 @@ extension PostDetailViewController {
         present(picker, animated: true)
     }
 
-    func jumpToCommentPage(_ page: Int) {
+    func jumpToCommentPage(_ page: Int, anchorID: String? = nil) {
         AppLog.info(.postDetail, "页码面板选中: page=\(page), visiblePage=\(visibleCommentPage), total=\(totalCommentPages)")
+        pendingInitialAnchorID = anchorID
+        prepareCommentPageJump()
+        showPageJumpToast(page: page)
+        presenter.didSelectCommentPage(page)
+    }
+
+    func reloadAfterCommentPin() {
+        ownerPinnedCommentIDs = nil
+        collectionList.refreshReplyActions()
+        pendingInitialAnchorID = nil
+        prepareCommentPageJump()
+        presenter.reloadAfterCommentPin()
+    }
+
+    private func prepareCommentPageJump() {
         let oldRowCount = detailRows.count
         let clearsAuthorFilter = authorFilter != nil
         // 筛选结果只覆盖已加载的页，跳页后已加载范围被清空，直接退出只看楼主更直观。
@@ -156,6 +171,5 @@ extension PostDetailViewController {
             reloadTableData()
         }
         pendingPageJumpScroll = true
-        presenter.didSelectCommentPage(page)
     }
 }

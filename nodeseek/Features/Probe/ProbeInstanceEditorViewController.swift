@@ -8,7 +8,17 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     }
 
     private enum PanelRow: Int, CaseIterable {
-        case type, url, name, account, logout
+        case type, url, name, apiKey, account, logout
+    }
+
+    private var visiblePanelRows: [PanelRow] {
+        if usesAPIKey {
+            return [.type, .url, .name, .apiKey]
+        }
+        if adapterID == "monitor" {
+            return [.type, .url, .name, .account, .logout]
+        }
+        return [.type, .url, .name]
     }
 
     private enum ConnectionState: Equatable {
@@ -29,6 +39,8 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     private var adapterID: String
     private var urlText: String
     private var nameText: String
+    private var apiKeyText = ""
+    private var savedAPIKey: String?
     private var nodes: [ProbeNode] = []
     private var hiddenNodeIDs: Set<String>
     private var connection = ConnectionState.idle
@@ -69,6 +81,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         keyboardDismissCoordinator = KeyboardDismissCoordinator(rootView: view, backgrounds: [view])
         tableView.register(ProbeTextFieldCell.self, forCellReuseIdentifier: ProbeTextFieldCell.reuseIdentifier)
         tableView.keyboardDismissMode = .onDrag
+        tableView.insetsContentViewsToSafeArea = true
         // 服务器分组始终可拖动排序。
         tableView.isEditing = true
         tableView.allowsSelectionDuringEditing = true
@@ -80,8 +93,14 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         save.accessibilityIdentifier = "probe-editor-save"
         navigationItem.rightBarButtonItem = save
         isModalInPresentation = true
-        if existing != nil {
-            testConnection()
+        if let existing {
+            do {
+                savedAPIKey = try store.apiKey(for: existing)
+                apiKeyText = savedAPIKey ?? ""
+                testConnection()
+            } catch {
+                connection = .failure(.credentialUnavailable)
+            }
         }
         updateSaveButton()
     }
@@ -97,6 +116,26 @@ final class ProbeInstanceEditorViewController: UITableViewController {
 
     private var normalizedURL: URL? {
         ProbeAdapterEngine.normalizedBaseURL(urlText)
+    }
+
+    private var usesAPIKey: Bool { adapterID == "komari" }
+
+    private var apiKey: String? {
+        let trimmed = apiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return usesAPIKey && !trimmed.isEmpty ? trimmed : nil
+    }
+
+    private var canClearSavedAPIKey: Bool {
+        usesAPIKey && savedAPIKey != nil && apiKey == nil && existing?.baseURL == normalizedURL
+    }
+
+    private func restoreAPIKeyForEndpoint(updateVisibleCell: Bool = true) {
+        apiKeyText = usesAPIKey && existing?.baseURL == normalizedURL ? savedAPIKey ?? "" : ""
+        guard updateVisibleCell, usesAPIKey, let row = visiblePanelRows.firstIndex(of: .apiKey) else { return }
+        let index = IndexPath(row: row, section: Section.panel.rawValue)
+        if let cell = tableView.cellForRow(at: index) as? ProbeTextFieldCell {
+            cell.textField.text = apiKeyText
+        }
     }
 
     private func scheduleTest() {
@@ -122,11 +161,12 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         connection = .testing
         reloadConnection()
         let adapterID = adapterID
+        let apiKey = apiKey
         let service = service
         let instanceID = instanceID
         testTask = Task { [weak self] in
             do {
-                let info = try await service.testConnection(baseURL: url, adapterID: adapterID, instanceID: instanceID)
+                let info = try await service.testConnection(baseURL: url, adapterID: adapterID, apiKey: apiKey, instanceID: instanceID)
                 guard !Task.isCancelled, let self else { return }
                 verifiedURL = url
                 connection = .success(version: info.version, count: info.nodes.count)
@@ -167,11 +207,12 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     }
 
     private func updateSaveButton() {
-        navigationItem.rightBarButtonItem?.isEnabled = verifiedURL != nil && verifiedURL == normalizedURL
+        navigationItem.rightBarButtonItem?.isEnabled = (verifiedURL != nil && verifiedURL == normalizedURL)
+            || canClearSavedAPIKey
     }
 
     private func save() {
-        guard let url = verifiedURL, url == normalizedURL else { return }
+        guard let url = normalizedURL, url == verifiedURL || canClearSavedAPIKey else { return }
         let name = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
         let panelOrder = nodes.map(\.id)
         var instance = existing ?? ProbeInstance(id: instanceID, name: name, baseURL: url, adapterID: adapterID)
@@ -195,9 +236,17 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         }
         instance.adapterID = adapterID
         instance.requiresAuthentication = adapterID == "monitor" && sessions.session(instanceID: instanceID, baseURL: url) != nil
-        instance.hiddenNodeIDs = hiddenNodeIDs.intersection(panelOrder)
-        instance.nodeOrder = panelOrder
-        store.upsert(instance)
+        if url == verifiedURL {
+            instance.hiddenNodeIDs = hiddenNodeIDs.intersection(panelOrder)
+            instance.nodeOrder = panelOrder
+        }
+        do {
+            try store.save(instance, apiKey: apiKey)
+        } catch {
+            connection = .failure(.credentialUnavailable)
+            reloadConnection()
+            return
+        }
         Task { [service] in await service.forget(instanceID: instance.id) }
         dismiss(animated: true)
     }
@@ -227,6 +276,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     func selectAdapter(_ id: String) {
         guard id != adapterID, registry.engine(id: id) != nil else { return }
         adapterID = id
+        restoreAPIKeyForEndpoint(updateVisibleCell: false)
         verifiedURL = nil
         nodes = []
         hiddenNodeIDs = []
@@ -250,7 +300,11 @@ final class ProbeInstanceEditorViewController: UITableViewController {
                 do { try sessions.remove(instanceID: instanceID, baseURL: existing.baseURL) }
                 catch { showCredentialError(error); return }
             }
-            store.remove(id: existing.id)
+            guard store.remove(id: existing.id) else {
+                connection = .failure(.credentialUnavailable)
+                reloadConnection()
+                return
+            }
             Task { [service] in await service.forget(instanceID: existing.id) }
             dismiss(animated: true)
         })
@@ -267,7 +321,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section) {
-        case .panel: return adapterID == "monitor" ? PanelRow.allCases.count : 3
+        case .panel: return visiblePanelRows.count
         case .connection: return 1
         case .servers: return nodes.count
         case .delete: return 1
@@ -285,6 +339,9 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section) {
         case .panel:
+            if usesAPIKey {
+                return NSLocalizedString("Komari 支持公开面板或使用 API Key 的私有面板。面板需要使用 HTTPS。", tableName: "Probe", comment: "")
+            }
             let summary = registry.engine(id: adapterID)?.spec.summary ?? "只读取游客可见的数据，不需要账号密码。"
             return "\(summary)面板需要使用 HTTPS。"
         case .servers: return nodes.isEmpty ? nil : "点按切换是否显示，拖动调整顺序。"
@@ -293,8 +350,14 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         switch Section(rawValue: indexPath.section) {
-        case .panel: return panelCell(PanelRow(rawValue: indexPath.row) ?? .type, indexPath: indexPath)
+        case .panel: return panelCell(visiblePanelRows[indexPath.row], indexPath: indexPath)
         case .connection: return connectionCell()
         case .servers: return serverCell(nodes[indexPath.row])
         case .delete, .none:
@@ -323,19 +386,37 @@ final class ProbeInstanceEditorViewController: UITableViewController {
                 cell.selectionStyle = .none
             }
             return cell
-        case .url, .name:
+        case .url, .name, .apiKey:
             let cell = tableView.dequeueReusableCell(withIdentifier: ProbeTextFieldCell.reuseIdentifier, for: indexPath) as! ProbeTextFieldCell
-            if row == .url {
+            switch row {
+            case .url:
                 cell.configure(title: "地址", text: urlText, placeholder: "probe.example.com", keyboard: .URL) { [weak self] text in
-                    self?.urlText = text
-                    self?.scheduleTest()
+                    guard let self else { return }
+                    let previousURL = normalizedURL
+                    urlText = text
+                    if normalizedURL != previousURL { restoreAPIKeyForEndpoint() }
+                    scheduleTest()
                 }
                 cell.textField.accessibilityIdentifier = "probe-editor-url"
-            } else {
+            case .name:
                 cell.configure(title: "名称", text: nameText, placeholder: "默认使用域名", keyboard: .default) { [weak self] text in
                     self?.nameText = text
                 }
                 cell.textField.accessibilityIdentifier = "probe-editor-name"
+            case .apiKey:
+                cell.configure(
+                    title: NSLocalizedString("API Key", tableName: "Probe", comment: ""),
+                    text: apiKeyText,
+                    placeholder: NSLocalizedString("可选", tableName: "Probe", comment: ""),
+                    keyboard: .asciiCapable,
+                    isSecure: true
+                ) { [weak self] text in
+                    self?.apiKeyText = text
+                    self?.scheduleTest()
+                }
+                cell.textField.accessibilityIdentifier = "probe-editor-api-key"
+            case .type, .account, .logout:
+                break
             }
             return cell
         case .account, .logout:
@@ -378,7 +459,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         case .failure(let error):
             cell.textLabel?.text = "连接失败，点按重试"
             cell.textLabel?.textColor = .systemRed
-            cell.detailTextLabel?.text = error.message
+            cell.detailTextLabel?.text = error.message(forAdapter: adapterID)
             cell.imageView?.image = UIImage(systemName: "exclamationmark.triangle.fill")
             cell.imageView?.tintColor = .systemRed
         case .invalidURL:
@@ -412,11 +493,12 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
         switch Section(rawValue: indexPath.section) {
         case .panel:
-            if indexPath.row == PanelRow.account.rawValue { return normalizedURL != nil }
-            if indexPath.row == PanelRow.logout.rawValue {
+            let row = visiblePanelRows[indexPath.row]
+            if row == .account { return normalizedURL != nil }
+            if row == .logout {
                 return normalizedURL.flatMap { sessions.session(instanceID: instanceID, baseURL: $0) } != nil
             }
-            return indexPath.row == PanelRow.type.rawValue && registry.engines.count > 1
+            return row == .type && registry.engines.count > 1
         case .connection:
             if case .testing = connection { return false }
             return true
@@ -428,9 +510,10 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section) {
         case .panel:
-            if indexPath.row == PanelRow.type.rawValue { presentTypePicker() }
-            if indexPath.row == PanelRow.account.rawValue { openPanelLogin() }
-            if indexPath.row == PanelRow.logout.rawValue { logoutPanel() }
+            let row = visiblePanelRows[indexPath.row]
+            if row == .type { presentTypePicker() }
+            if row == .account { openPanelLogin() }
+            if row == .logout { logoutPanel() }
         case .connection: testConnection()
         case .servers:
             let id = nodes[indexPath.row].id
@@ -522,18 +605,21 @@ final class ProbeTextFieldCell: UITableViewCell {
 
     let textField = UITextField()
     private let titleLabel = UILabel()
+    private lazy var stack = UIStackView(arrangedSubviews: [titleLabel, textField])
     private var onChange: ((String) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         selectionStyle = .none
-        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.font = AppTypography.font(.body)
+        titleLabel.numberOfLines = 0
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        textField.font = .preferredFont(forTextStyle: .body)
+        textField.font = AppTypography.font(.body)
+        textField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textField.clearButtonMode = .whileEditing
         textField.addAction(UIAction { [weak self] _ in self?.onChange?(self?.textField.text ?? "") }, for: .editingChanged)
         textField.addAction(UIAction { [weak self] _ in self?.textField.resignFirstResponder() }, for: .editingDidEndOnExit)
-        let stack = UIStackView(arrangedSubviews: [titleLabel, textField])
+        stack.axis = .horizontal
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(stack)
@@ -542,20 +628,23 @@ final class ProbeTextFieldCell: UITableViewCell {
             stack.bottomAnchor.constraint(equalTo: contentView.layoutMarginsGuide.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
-            titleLabel.widthAnchor.constraint(equalToConstant: 44),
+            titleLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
         ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(title: String, text: String, placeholder: String, keyboard: UIKeyboardType, onChange: @escaping (String) -> Void) {
+    func configure(title: String, text: String, placeholder: String, keyboard: UIKeyboardType,
+                   isSecure: Bool = false, onChange: @escaping (String) -> Void) {
         titleLabel.text = title
+        textField.isSecureTextEntry = isSecure
         textField.text = text
         textField.placeholder = placeholder
         textField.keyboardType = keyboard
         textField.autocapitalizationType = .none
         textField.autocorrectionType = .no
         textField.textContentType = keyboard == .URL ? .URL : nil
+        textField.spellCheckingType = isSecure ? .no : .default
         textField.returnKeyType = .done
         textField.accessibilityLabel = title
         self.onChange = onChange

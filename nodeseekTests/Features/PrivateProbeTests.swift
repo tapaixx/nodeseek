@@ -137,9 +137,10 @@ final class PrivateProbeTests: XCTestCase {
     }
 }
 
-private actor PrivateProbePreviewService: ProbeFetching {
+@MainActor
+private final class PrivateProbePreviewService: ProbeFetching {
     var snapshotCalls = 0
-    func testConnection(baseURL: URL, adapterID: String) async throws -> ProbeConnectionInfo {
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?) async throws -> ProbeConnectionInfo {
         ProbeConnectionInfo(version: nil, nodes: [ProbeNode(id: "1", name: "Private server", weight: 0)])
     }
     func snapshot(for instance: ProbeInstance, reloadNodes: Bool) async throws -> ProbeSnapshot {

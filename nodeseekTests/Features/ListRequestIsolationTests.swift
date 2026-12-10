@@ -24,7 +24,7 @@ struct ListRequestIsolationTests {
                 try await until { IsolationURLProtocol.count == 1 }
                 try IsolationURLProtocol.reply(0, kind: kind, ids: [1])
                 try await until { self.value(controller, "isLoadingFirstPage", as: Bool.self) == false }
-                let table = try #require(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+                let table = try #require((controller as? UserCollectionsViewController)?.tableView ?? controller.view.subviews.compactMap { $0 as? UITableView }.first)
                 func paginate() {
                     if let c = controller as? UserCollectionsViewController {
                         c.tableView(table, willDisplay: UITableViewCell(), forRowAt: IndexPath(row: 0, section: 0))
@@ -77,7 +77,7 @@ struct ListRequestIsolationTests {
         defer { window.isHidden = true; window.rootViewController = nil }
         try await until { IsolationURLProtocol.count == 1 }
         try IsolationURLProtocol.reply(0, kind: "collections", ids: Array(1...40))
-        let table = try #require(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let table = controller.tableView
         try await until { table.numberOfRows(inSection: 0) == 40 }
         controller.tableView(table, willDisplay: UITableViewCell(), forRowAt: IndexPath(row: 39, section: 0))
         try await until { IsolationURLProtocol.count == 2 }
@@ -228,7 +228,7 @@ private final class SuspendedCollectionSubmitter: PostCollectionSubmitting {
     var pending: CheckedContinuation<PostCollectionResponse, Error>?
     var ids: [String] = []
     func addFavorite(postID: String, referer: URL) async throws -> PostCollectionResponse { throw URLError(.unsupportedURL) }
-    func removeFavorite(postID: String, referer: URL) async throws -> PostCollectionResponse {
+    func removeFavorite(postID: String, referer: URL, expectedSession: UUID?) async throws -> PostCollectionResponse {
         ids.append(postID)
         return try await withCheckedThrowingContinuation { pending = $0 }
     }
@@ -255,13 +255,16 @@ extension ListRequestIsolationTests {
         try await until { IsolationURLProtocol.count == 1 }
         let ids = Array(1...40)
         try IsolationURLProtocol.reply(0, kind: "collections", ids: ids)
-        let table = try #require(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let table = controller.tableView
         let path = IndexPath(row: 0, section: 0)
         try await until { table.numberOfRows(inSection: 0) == 40 && table.cellForRow(at: path) != nil }
         var sizes: [CGFloat] = []
         for (style, category) in [(UIUserInterfaceStyle.light, UIContentSizeCategory.large), (.dark, .accessibilityExtraExtraExtraLarge)] {
             controller.overrideUserInterfaceStyle = style
             nav.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: category), forChild: controller)
+            window.layoutIfNeeded()
+            // 辅助功能字号下顶部的分类引导卡会变高，先把第一行滚到可见区域
+            table.scrollToRow(at: path, at: .top, animated: false)
             window.layoutIfNeeded()
             let cell = try #require(table.cellForRow(at: path))
             let title = try #require(views(cell).compactMap { $0 as? UILabel }.first { $0.text == cell.accessibilityLabel })
@@ -271,7 +274,8 @@ extension ListRequestIsolationTests {
             #expect(title.frame.height >= title.font.lineHeight - 1)
             sizes.append(title.font.pointSize)
         }
-        #expect(sizes[1] > sizes[0])
+        // 字号只跟随 App 内设置，系统辅助功能字号不再放大标题。
+        #expect(sizes[1] == sizes[0])
         var selected: String?
         controller.onSelectPost = { post, page, anchor in
             selected = post.id
@@ -279,10 +283,9 @@ extension ListRequestIsolationTests {
         }
         controller.tableView(table, didSelectRowAt: path)
         #expect(selected == "1")
-        let swipe = try #require(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path))
-        #expect(!swipe.performsFirstActionWithFullSwipe)
-        let action = try #require(swipe.actions.first)
-        action.handler(action, table) { _ in }
+        let menu = try #require(controller.contextMenuForRow(at: path))
+        let action = try #require(menu.children.compactMap { $0 as? UIAction }.first { $0.attributes.contains(.destructive) })
+        UIButton(primaryAction: action).sendActions(for: .touchUpInside)
         try await until { removal.pending != nil }
         table.refreshControl?.sendActions(for: .valueChanged)
         try await until { IsolationURLProtocol.count == 2 }
@@ -292,7 +295,7 @@ extension ListRequestIsolationTests {
             removal.pending?.resume(returning: PostCollectionResponse(message: "ok"))
         } else {
             removal.pending?.resume(returning: PostCollectionResponse(message: "ok"))
-            try await until { self.value(controller, "removingPostIDs", as: Set<Int>.self)?.isEmpty == true }
+            try await until { self.value(controller, "isRemovingRecord", as: Bool.self) == false }
             try IsolationURLProtocol.reply(1, kind: "collections", ids: ids)
         }
         try await until { table.numberOfRows(inSection: 0) == 39 }
@@ -324,20 +327,21 @@ extension ListRequestIsolationTests {
         try await until { IsolationURLProtocol.count == 2 }
         let ids = Array(1...40)
         try IsolationURLProtocol.reply(1, kind: "collections", ids: ids)
-        let table = try #require(controller.view.subviews.compactMap { $0 as? UITableView }.first)
+        let table = controller.tableView
         let path = IndexPath(row: 0, section: 0)
         try await until { table.numberOfRows(inSection: 0) == 40 }
-        func swipe() throws {
-            let action = try #require(controller.tableView(table, trailingSwipeActionsConfigurationForRowAt: path)?.actions.first)
-            action.handler(action, table) { _ in }
+        func triggerRemove() throws {
+            let menu = try #require(controller.contextMenuForRow(at: path))
+            let action = try #require(menu.children.compactMap { $0 as? UIAction }.first { $0.attributes.contains(.destructive) })
+            UIButton(primaryAction: action).sendActions(for: .touchUpInside)
         }
-        try swipe()
+        try triggerRemove()
         try await until { removal.pending != nil }
         removal.pending?.resume(throwing: URLError(.timedOut))
         removal.pending = nil
-        try await until { self.value(controller, "removingPostIDs", as: Set<Int>.self)?.isEmpty == true }
+        try await until { self.value(controller, "isRemovingRecord", as: Bool.self) == false }
         #expect(table.numberOfRows(inSection: 0) == 40)
-        try swipe()
+        try triggerRemove()
         try await until { removal.pending != nil }
         removal.pending?.resume(returning: PostCollectionResponse(message: "ok"))
         try await until { table.numberOfRows(inSection: 0) == 39 }

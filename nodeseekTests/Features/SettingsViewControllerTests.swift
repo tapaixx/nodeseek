@@ -44,8 +44,8 @@ struct SettingsViewControllerTests {
             let tableView = try #require(viewController.tableView)
             #expect(viewController.title == "设置")
             #expect(tableView.numberOfSections == 7)
-            #expect(tableView.numberOfRows(inSection: 0) == 8)
-            #expect(tableView.numberOfRows(inSection: 1) == 4)
+            #expect(tableView.numberOfRows(inSection: 0) == 10)
+            #expect(tableView.numberOfRows(inSection: 1) == 6)
             #expect(tableView.numberOfRows(inSection: 2) == 1)
             #expect(tableView.numberOfRows(inSection: 3) == 1)
             #expect(tableView.numberOfRows(inSection: 4) == 1)
@@ -111,7 +111,7 @@ struct SettingsViewControllerTests {
                 cellForRowAt: IndexPath(row: 1, section: 6)
             ))
 
-            #expect(cacheCell.textLabel?.text == "清除缓存")
+            #expect(cacheCell.textLabel?.text == "缓存管理")
             #expect(cacheCell.detailTextLabel?.text == "4 KB")
             #expect(nodeImageCell.textLabel?.text == "NodeImage 授权")
             #expect(nodeImageCell.accessoryType == .disclosureIndicator)
@@ -125,7 +125,7 @@ struct SettingsViewControllerTests {
             #expect(textSizeCell.accessoryType == .disclosureIndicator)
             #expect(searchEntryCell.textLabel?.text == "首页搜索入口")
             let searchEntrySwitch = try #require(searchEntryCell.accessoryView as? UISwitch)
-            #expect(searchEntrySwitch.isOn == false)
+            #expect(searchEntrySwitch.isOn == true)
             #expect(autoCheckInCell.textLabel?.text == "自动签到")
             #expect(autoCheckInCell.detailTextLabel?.text == "Beta · 未开启")
             #expect(autoCheckInCell.accessoryType == .disclosureIndicator)
@@ -198,13 +198,13 @@ struct SettingsViewControllerTests {
         )
         controller.loadViewIfNeeded()
         let tableView = try #require(controller.tableView)
-        let cell = controller.tableView(tableView, cellForRowAt: IndexPath(row: 6, section: 0))
+        let cell = controller.tableView(tableView, cellForRowAt: IndexPath(row: 8, section: 0))
         let control = try #require(cell.accessoryView as? UISwitch)
         #expect(cell.textLabel?.text == "深色模式图片变暗")
         #expect(control.isOn)
-        #expect(tableView.numberOfRows(inSection: 0) == 8)
+        #expect(tableView.numberOfRows(inSection: 0) == 10)
 
-        let levelCell = controller.tableView(tableView, cellForRowAt: IndexPath(row: 7, section: 0))
+        let levelCell = controller.tableView(tableView, cellForRowAt: IndexPath(row: 9, section: 0))
         let levelControl = try #require(levelCell.accessoryView as? UISegmentedControl)
         #expect(levelCell.textLabel?.text == "变暗程度")
         #expect(levelControl.numberOfSegments == 3)
@@ -216,11 +216,11 @@ struct SettingsViewControllerTests {
         control.isOn = false
         control.sendActions(for: .valueChanged)
         #expect(!DetailImageDimmingSettings(userDefaults: defaults).isEnabled)
-        #expect(tableView.numberOfRows(inSection: 0) == 7)
+        #expect(tableView.numberOfRows(inSection: 0) == 9)
         control.isOn = true
         control.sendActions(for: .valueChanged)
         #expect(DetailImageDimmingSettings(userDefaults: defaults).isEnabled)
-        #expect(tableView.numberOfRows(inSection: 0) == 8)
+        #expect(tableView.numberOfRows(inSection: 0) == 10)
         #expect(DetailImageDimmingSettings(userDefaults: defaults).level == .strong)
     }
 
@@ -232,6 +232,30 @@ struct SettingsViewControllerTests {
 
         #expect(defaults.object(forKey: "show-signatures") == nil)
         #expect(signatureSettings.showsSignatures == true)
+    }
+
+    @Test func replyPaginationSwitchDefaultsOnAndPersists() throws {
+        let suiteName = "settings-reply-pagination-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = ReplyPaginationDisplaySettings(userDefaults: defaults, storageKey: "reply-pagination")
+        #expect(settings.showsInlineBar == true)
+        let controller = SettingsViewController(
+            cacheManager: FakeSettingsCacheManager(cacheByteSize: 0),
+            sessionManager: FakeSettingsSessionManager(),
+            nodeImageAPIKeyStore: FakeNodeImageAPIKeyStore(),
+            replyPaginationSettings: settings
+        )
+        controller.loadViewIfNeeded()
+        let tableView = try #require(controller.tableView)
+        let cell = controller.tableView(tableView, cellForRowAt: IndexPath(row: 6, section: 0))
+        let control = try #require(cell.accessoryView as? UISwitch)
+        #expect(cell.textLabel?.text == "主帖下方显示回复页码")
+        #expect(control.isOn)
+
+        control.isOn = false
+        control.sendActions(for: .valueChanged)
+        #expect(ReplyPaginationDisplaySettings(userDefaults: defaults, storageKey: "reply-pagination").showsInlineBar == false)
     }
 
     @Test func togglingSignatureDisplaySwitchPersistsPreference() throws {
@@ -326,14 +350,14 @@ struct SettingsViewControllerTests {
         #expect(refreshedCell.detailTextLabel?.text == PostListSortMode.replyTime.accessibilityTitle)
     }
 
-    @Test func postListSearchEntryDefaultsToDisabledWhenUnset() throws {
+    @Test func postListSearchEntryDefaultsToEnabledWhenUnset() throws {
         let suiteName = "settings-home-search-entry-default-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let searchEntrySettings = PostListSearchEntrySettings(userDefaults: defaults, storageKey: "home-search-entry")
 
         #expect(defaults.object(forKey: "home-search-entry") == nil)
-        #expect(searchEntrySettings.showsTopSearchEntry == false)
+        #expect(searchEntrySettings.showsTopSearchEntry == true)
     }
 
     @Test func togglingPostListSearchEntrySwitchPersistsPreferenceAndPostsNotification() throws {
@@ -364,12 +388,13 @@ struct SettingsViewControllerTests {
         ))
         #expect(cell.textLabel?.text == "首页搜索入口")
         let searchEntrySwitch = try #require(cell.accessoryView as? UISwitch)
-        #expect(searchEntrySwitch.isOn == false)
+        #expect(searchEntrySwitch.isOn == true)
 
-        searchEntrySwitch.isOn = true
+        searchEntrySwitch.isOn = false
         searchEntrySwitch.sendActions(for: .valueChanged)
 
-        #expect(searchEntrySettings.showsTopSearchEntry == true)
+        #expect(searchEntrySettings.showsTopSearchEntry == false)
+        #expect(defaults.object(forKey: "home-search-entry") as? Bool == false)
         #expect(notificationCount == 1)
     }
 
@@ -742,15 +767,15 @@ struct SettingsViewControllerTests {
         #expect(viewController.tableView.numberOfRows(inSection: 0) == 0)
     }
 
-    @Test func selectingClearCacheClearsCacheWithoutLoggingOut() async throws {
+    @Test func selectingCacheRowOpensStorageAnalysisWithoutClearing() async throws {
         let cacheManager = FakeSettingsCacheManager(cacheByteSize: 4_096)
-        let sessionManager = FakeSettingsSessionManager()
         let viewController = SettingsViewController(
             cacheManager: cacheManager,
-            sessionManager: sessionManager,
+            sessionManager: FakeSettingsSessionManager(),
             nodeImageAPIKeyStore: FakeNodeImageAPIKeyStore(),
             confirmsActionsImmediately: true
         )
+        let navigationController = UINavigationController(rootViewController: viewController)
         viewController.loadViewIfNeeded()
 
         viewController.tableView.delegate?.tableView?(
@@ -759,8 +784,47 @@ struct SettingsViewControllerTests {
         )
         try await Task.sleep(nanoseconds: 100_000_000)
 
-        #expect(cacheManager.clearCount == 1)
+        #expect(navigationController.topViewController is StorageAnalysisViewController)
+        #expect(cacheManager.clearCount == 0)
+    }
+
+    @Test func storageAnalysisListsUsageAndClearsWithoutLoggingOut() async throws {
+        let cacheManager = FakeSettingsCacheManager(usage: StorageUsage(
+            items: [
+                StorageUsageItem(kind: .postImages, bytes: 3_000_000),
+                StorageUsageItem(kind: .postThumbnails, bytes: 1_000_000),
+                StorageUsageItem(kind: .avatars, bytes: 0),
+                StorageUsageItem(kind: .otherImages, bytes: 0),
+                StorageUsageItem(kind: .webPages, bytes: 2_000_000)
+            ],
+            logBytes: 5_000
+        ))
+        var clearedCallbackCount = 0
+        let sessionManager = FakeSettingsSessionManager()
+        let viewController = StorageAnalysisViewController(
+            cacheManager: cacheManager,
+            confirmsActionsImmediately: true,
+            onCacheCleared: { clearedCallbackCount += 1 }
+        )
+        viewController.loadViewIfNeeded()
+        try await waitUntil { viewController.tableView.numberOfRows(inSection: 1) == 1 }
+        let tableView = viewController.tableView!
+
+        #expect(tableView.numberOfRows(inSection: 0) == StorageUsageItem.Kind.allCases.count)
+        let firstRow = try #require(tableView.dataSource?.tableView(tableView, cellForRowAt: IndexPath(row: 0, section: 0)))
+        #expect(firstRow.accessibilityLabel?.contains("帖子原图") == true)
+        #expect((firstRow.accessoryView as? UILabel)?.text == ByteCountFormatter.string(fromByteCount: 3_000_000, countStyle: .file))
+        let footer = viewController.tableView(tableView, titleForFooterInSection: 0)
+        #expect(footer?.contains(ByteCountFormatter.string(fromByteCount: 6_000_000, countStyle: .file)) == true)
+
+        tableView.delegate?.tableView?(tableView, didSelectRowAt: IndexPath(row: 0, section: 2))
+        try await waitUntil { cacheManager.clearCount == 1 && clearedCallbackCount == 1 }
+
         #expect(sessionManager.logoutCount == 0)
+        // 清除后日志仍保留，缓存合计归零。
+        #expect(tableView.numberOfRows(inSection: 1) == 1)
+        let zero = ByteCountFormatter.string(fromByteCount: 0, countStyle: .file)
+        #expect(viewController.tableView(tableView, titleForFooterInSection: 0)?.contains(zero) == true)
     }
 
     @Test func selectingLogoutLogsOutAndRunsCallback() async throws {
@@ -1121,19 +1185,23 @@ private final class AutoCheckInSummaryBox {
 @MainActor
 private final class FakeSettingsCacheManager: SettingsCacheManaging {
     private(set) var clearCount = 0
-    private var byteSize: UInt64
+    private var usage: StorageUsage
 
     init(cacheByteSize: UInt64) {
-        self.byteSize = cacheByteSize
+        usage = StorageUsage(items: [StorageUsageItem(kind: .postImages, bytes: cacheByteSize)], logBytes: 0)
     }
 
-    func cacheByteSize() async -> UInt64 {
-        byteSize
+    init(usage: StorageUsage) {
+        self.usage = usage
+    }
+
+    func storageUsage() async -> StorageUsage {
+        usage
     }
 
     func clearPreservingCookies() async throws {
         clearCount += 1
-        byteSize = 0
+        usage.items = usage.items.map { StorageUsageItem(kind: $0.kind, bytes: 0) }
     }
 }
 

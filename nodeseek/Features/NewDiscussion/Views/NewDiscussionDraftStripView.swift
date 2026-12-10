@@ -61,13 +61,11 @@ final class NewDiscussionDraftStripView: UIView {
         iconView.setContentHuggingPriority(.required, for: .horizontal)
 
         titleLabel.text = "上次的草稿"
-        titleLabel.font = .preferredFont(forTextStyle: .footnote).withWeight(.semibold)
-        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.font = AppTypography.font(.footnote).withWeight(.semibold)
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        summaryLabel.font = .preferredFont(forTextStyle: .footnote)
-        summaryLabel.adjustsFontForContentSizeCategory = true
+        summaryLabel.font = AppTypography.font(.footnote)
         summaryLabel.textColor = .secondaryLabel
         summaryLabel.lineBreakMode = .byTruncatingTail
         summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -84,7 +82,7 @@ final class NewDiscussionDraftStripView: UIView {
         restoreButton.configurationUpdateHandler = { button in
             var updated = button.configuration
             var attributes = AttributeContainer()
-            attributes.font = UIFont.preferredFont(forTextStyle: .footnote).withWeight(.semibold)
+            attributes.font = AppTypography.font(.footnote).withWeight(.semibold)
             attributes.foregroundColor = UIColor(named: "InvertedLabel") ?? .systemBackground
             updated?.attributedTitle = AttributedString("恢复", attributes: attributes)
             updated?.background.backgroundColor = .label
@@ -116,8 +114,7 @@ final class NewDiscussionDraftStripView: UIView {
         mainRow.alignment = .center
         mainRow.setCustomSpacing(2, after: restoreButton)
 
-        previewLabel.font = .preferredFont(forTextStyle: .footnote)
-        previewLabel.adjustsFontForContentSizeCategory = true
+        previewLabel.font = AppTypography.font(.footnote)
         previewLabel.textColor = .secondaryLabel
         previewLabel.numberOfLines = 3
         previewLabel.isHidden = true
@@ -146,19 +143,14 @@ final class NewDiscussionDraftStripView: UIView {
     private func setupUndoRow() {
         let label = UILabel()
         label.text = "已丢弃上次的草稿"
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = AppTypography.font(.footnote)
         label.textColor = .secondaryLabel
 
         var undoConfiguration = UIButton.Configuration.plain()
         undoConfiguration.title = "撤销"
         undoConfiguration.baseForegroundColor = .label
         undoConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8)
-        undoConfiguration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var updated = attributes
-            updated.font = UIFont.preferredFont(forTextStyle: .footnote).withWeight(.semibold)
-            return updated
-        }
+        undoConfiguration.setTitleFont(AppTypography.font(.footnote).withWeight(.semibold))
         let undoButton = UIButton(configuration: undoConfiguration)
         undoButton.setContentHuggingPriority(.required, for: .horizontal)
         undoButton.addAction(UIAction { [weak self] _ in self?.cancelPendingDiscard() }, for: .touchUpInside)

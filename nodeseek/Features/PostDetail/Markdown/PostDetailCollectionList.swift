@@ -20,15 +20,34 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     let view: UICollectionView
     private(set) var rows: [PostDetailViewController.DetailRow] = []
     private var keys: [String] = []
-    private var heights: [String: CGFloat] = [:]
+    private struct FloorHeights {
+        typealias Measurement = (width: CGFloat, height: CGFloat)
+        var latest: Measurement
+        var previous: Measurement?
+
+        func estimate(at width: CGFloat) -> CGFloat {
+            if let previous, previous.width == width { return previous.height }
+            return latest.height
+        }
+
+        mutating func record(width: CGFloat, height: CGFloat) {
+            if latest.width != width { previous = latest }
+            else if abs(latest.height - height) >= 0.5 { previous = nil }
+            latest = (width, height)
+        }
+    }
+
+    private var heights: [String: FloorHeights] = [:]
     private var headerEstimate: CGFloat = 100
     /// 测评标签选中栏，按楼层 key 和楼层内第几个标签组记录。
     private struct TabGroup: Hashable { let floor: String; let ordinal: Int }
+    private var disclosures: [String: DetailBlockStack.DisclosureState] = [:]
     private var tabSelections: [TabGroup: Int] = [:]
     private let cache = NSCache<NSString, CachedText>()
     private var requestedPage: Int?
     private var retryOnNextDrag = false
-    private var userScrollInProgress = false
+    private enum UserScrollPhase { case idle, dragging, decelerating }
+    private var userScrollPhase = UserScrollPhase.idle
     private var lastOffsetY: CGFloat = 0
     private var queuedRows: [(row: PostDetailViewController.DetailRow, key: String)] = []
     private var refreshQueuedBanner = false
@@ -54,7 +73,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         let collection = DetailCollectionView(frame: .zero, collectionViewLayout: flow)
         view = collection
         super.init()
-        // 文字颜色在排版时按外观定好；中途切换外观不会触发页面布局回调，需在这里重排。
+        // 系统字号变化不一定触发页面布局回调。
         collection.onAppearanceChange = { [weak self] in self?.updateAppearance() }
         view.backgroundColor = .systemBackground
         view.alwaysBounceVertical = true
@@ -62,6 +81,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         view.delegate = self
         view.register(DetailFloorListCell.self, forCellWithReuseIdentifier: "floor")
         view.register(UICollectionViewListCell.self, forCellWithReuseIdentifier: "notice")
+        view.register(DetailReplyPaginationCell.self, forCellWithReuseIdentifier: "reply-pages")
         view.register(DetailEntryHintCell.self, forCellWithReuseIdentifier: "entry")
         view.register(DetailAuthorFilterBannerCell.self, forCellWithReuseIdentifier: "filter")
         view.register(DetailSkeletonListCell.self, forCellWithReuseIdentifier: "skeleton")
@@ -83,7 +103,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     }
 
     private var appearance: DetailTextAppearance {
-        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: AppTypography.commentBodyFont(), compatibleWith: view.traitCollection)
+        let font = AppTypography.commentBodyFont()
         return .init(width: max(1, view.bounds.width - 2 * PostDetailContentLayout.horizontalInset),
                      pointSize: font.pointSize, scale: view.traitCollection.displayScale, dark: view.traitCollection.userInterfaceStyle == .dark)
     }
@@ -92,9 +112,34 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     var isAppInBackground: () -> Bool = { UIApplication.shared.applicationState == .background }
 
     func updateAppearance() {
-        guard view.bounds.width > 0, !isAppInBackground(), previousAppearance != appearance else { return }
-        previousAppearance = appearance
-        invalidate()
+        let next = appearance
+        guard view.bounds.width > 0, !isAppInBackground(), previousAppearance != next else { return }
+        let layoutUnchanged = previousAppearance?.hasSameLayout(as: next) == true
+        let fontChanged = previousAppearance?.pointSize != next.pointSize
+        let widthChanged = previousAppearance.map { $0.width != next.width } ?? false
+        let anchor = widthChanged && !fontChanged ? visibleReadingAnchor() : nil
+        previousAppearance = next
+        // 正文视图自行换色。只有影响尺寸的变化才需要重建楼层。
+        guard !layoutUnchanged else { return }
+        if fontChanged { heights.removeAll() }
+        cache.removeAllObjects()
+        reload()
+        if let anchor {
+            flow.invalidateLayout()
+            view.layoutIfNeeded()
+            guard let frame = flow.layoutAttributesForItem(at: anchor.path)?.frame else { return }
+            let minY = -view.adjustedContentInset.top
+            let maxY = max(minY, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
+            view.contentOffset.y = min(maxY, max(minY, frame.minY - anchor.relativeY))
+        }
+    }
+
+    private func visibleReadingAnchor() -> (path: IndexPath, relativeY: CGFloat)? {
+        let top = view.contentOffset.y + view.adjustedContentInset.top
+        guard top > 0,
+              let cell = view.visibleCells.filter({ $0.frame.maxY > top }).min(by: { $0.frame.minY < $1.frame.minY }),
+              let path = view.indexPath(for: cell) else { return nil }
+        return (path, cell.frame.minY - view.contentOffset.y)
     }
 
     @objc private func appWillEnterForeground() {
@@ -126,6 +171,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
                 return replyKey(comment, page: number, occurrences: &occurrences)
             case .authorFilterBanner: return "filter"
             case .entryHint: return "entry"
+            case .replyPagination: return "reply-pages"
             case .postRepliesDivider: return "divider"
             case .skeletonComment(let index): return index < 0 ? "skeleton-header" : "skeleton-\(index)"
             }
@@ -133,6 +179,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         let currentKeys = Set(keys)
         if let key = pendingAnchorKey, !currentKeys.contains(key) { pendingAnchorKey = nil }
         heights = heights.filter { currentKeys.contains($0.key) }
+        disclosures = disclosures.filter { currentKeys.contains($0.key) }
         tabSelections = tabSelections.filter { currentKeys.contains($0.key.floor) }
         // 预估值在一次加载内保持不变，否则视图尺寸变化会挪动已定位的锚点。
         // 带锚点或翻页打开时主楼可能横跨视口顶部，量完缩短会把目标楼层挤出屏幕，仍按小值预估。
@@ -141,6 +188,9 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(keys)
+        if !refresh, keys.contains("reply-pages"), data.snapshot().indexOfItem("reply-pages") != nil {
+            snapshot.reconfigureItems(["reply-pages"])
+        }
         if refresh {
             let previous = Set(data.snapshot().itemIdentifiers)
             snapshot.reconfigureItems(keys.filter(previous.contains))
@@ -149,7 +199,8 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     }
 
     private func replyKey(_ comment: Comment, page: Int, occurrences: inout [String: Int]) -> String {
-        let prefix = "\(page)-\(comment.isHot ? "hot" : "reply")-\(comment.id)"
+        let kind = comment.isHot ? "hot" : "reply"
+        let prefix = "\(page)-\(comment.isPinnedCopy ? "pin" : kind)-\(comment.id)"
         let occurrence = occurrences[prefix, default: 0]
         occurrences[prefix] = occurrence + 1
         return "\(prefix)-\(occurrence)"
@@ -168,7 +219,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     func appendComments(in range: Range<Int>, pageNumber: Int, bannerChanged: Bool) {
         guard let page else { return }
         if range.lowerBound == 0, !range.isEmpty, page.currentHeaderContent != nil, page.authorFilter == nil {
-            queuedRows.append((.postRepliesDivider, "divider"))
+            if !page.showsInlineReplyPagination { queuedRows.append((.postRepliesDivider, "divider")) }
         }
         var occurrences: [String: Int] = [:]
         for index in range {
@@ -184,13 +235,13 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     // 手指已拉过旧页底时，改变 contentSize 会移动系统回弹的终点。
     private func flushAppendIfPossible() {
         guard !queuedRows.isEmpty || refreshQueuedBanner else { return }
-        let bottom = max(-view.adjustedContentInset.top, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
-        guard !userScrollInProgress || view.contentOffset.y <= bottom + 0.5 else { return }
+        guard userScrollPhase == .idle || view.contentOffset.y <= bottomOffsetY + 0.5 else { return }
         var snapshot = data.snapshot()
         let addedKeys = queuedRows.map(\.key)
         rows.append(contentsOf: queuedRows.map(\.row))
         keys.append(contentsOf: addedKeys)
         snapshot.appendItems(addedKeys, toSection: 0)
+        if snapshot.indexOfItem("reply-pages") != nil { snapshot.reconfigureItems(["reply-pages"]) }
         if refreshQueuedBanner, snapshot.indexOfItem("filter") != nil { snapshot.reconfigureItems(["filter"]) }
         queuedRows.removeAll()
         refreshQueuedBanner = false
@@ -234,6 +285,13 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             floor = value.floorText?.trimmingCharacters(in: .whitespacesAndNewlines)
             time = value.createdAtText
             signature = value.signatureHTML
+        case .replyPagination:
+            let cell = list.dequeueReusableCell(withReuseIdentifier: "reply-pages", for: path) as! DetailReplyPaginationCell
+            cell.configure(startPage: page.loadedCommentPageRanges.keys.min() ?? page.currentPage,
+                           totalPages: page.totalCommentPages,
+                           selectPage: { [weak page] in page?.jumpToCommentPage($0) },
+                           openPicker: { [weak page] in page?.presentPagePicker() })
+            return cell
         case .entryHint:
             let cell = list.dequeueReusableCell(withReuseIdentifier: "entry", for: path) as! DetailEntryHintCell
             cell.configure(page: page.entryHintPage, afterJump: page.hasJumpedCommentPage, traits: list.traitCollection)
@@ -277,8 +335,9 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             cell.configureThreadEntry(floor: nil, perform: nil)
         }
         cell.configureHeader(title: title, requiredLevel: requiredLevel, name: author, isPoster: isPoster, badges: badges, time: time,
-                             floor: floor, isHot: isHot, showsRiskWarning: showsRiskWarning)
-        cell.body.onLink = { [weak page] in page?.handleContentLinkTap($0) }
+                             floor: floor, isHot: isHot, isPinnedCopy: comment?.isPinnedCopy == true, showsRiskWarning: showsRiskWarning)
+        let sourceFloor = comment.flatMap(CommentReplyRelationParser.floorNumber(for:)) ?? 0
+        cell.body.onLink = { [weak page] in page?.handleContentLinkTap($0, floor: sourceFloor) }
         cell.body.onSignatureLinks = { [weak page] in page?.handleSignatureLinkCandidatesTap($0) }
         cell.body.onPhotos = { [weak page] in page?.presentPhotoBrowser(imageURLs: $0, initialIndex: $1) }
         cell.body.imageSize = { [weak page] in page?.cachedDetailImageSize(for: $0) }
@@ -290,6 +349,9 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
                 self.updateHeight(cell, key: key)
             }
         }
+        let disclosureState = disclosures[key] ?? DetailBlockStack.DisclosureState()
+        disclosures[key] = disclosureState
+        cell.body.disclosureState = disclosureState
         cell.body.onSizeChange = resized
         cell.body.savedTab = { [weak self] in self?.tabSelections[.init(floor: key, ordinal: $0)] ?? 0 }
         cell.body.onTabSelected = { [weak self] in self?.tabSelections[.init(floor: key, ordinal: $0)] = $1 }
@@ -299,24 +361,8 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             self.cache.removeObject(forKey: key as NSString)
             self.refresh(key)
         }
-        cell.compactCounts = comment == nil
         if let comment {
             cell.configureAuthor(name: comment.authorName, avatarURL: comment.avatarURL, profileURL: comment.authorProfileURL) { [weak page] in page?.openUserInfo(profileURL: $0) }
-            cell.addVotes(like: comment.likeCount, chicken: comment.chickenLegCount, oppose: comment.opposeCount,
-                          liked: comment.isLikeClicked, rewarded: comment.isChickenLegClicked, opposed: comment.isOpposeClicked,
-                          isOwn: comment.isOwnComment,
-                          onLike: { [weak page] in page?.handleCommentLikeTap(comment) },
-                          onChicken: { [weak page] in page?.handleCommentChickenLegTap(comment) },
-                          onOppose: { [weak page] in page?.handleCommentOpposeTap(comment) })
-            // 回复、引用常驻底栏，本人楼层另有编辑。
-            let floor = comment.anchorID
-            cell.addAction("reply", symbol: "arrowshape.turn.up.left", label: "reply-comment") { [weak page] in page?.handleReply(to: comment) }
-            cell.addAction("quote", symbol: "quote.bubble", label: "quote-comment",
-                           identifier: floor.map { "post-detail-quote-comment-\($0)-\(comment.id)" }) { [weak page] in page?.handleQuote(comment) }
-            if comment.isOwnComment {
-                cell.addAction("edit", symbol: "square.and.pencil", label: "edit-comment",
-                               identifier: floor.map { "post-detail-edit-comment-\($0)-\(comment.id)" }) { [weak page] in page?.presenter.didTapEditComment(comment) }
-            }
         } else if let header = page.currentHeaderContent {
             cell.configureAuthor(name: header.authorName, avatarURL: header.avatarURL, profileURL: header.authorProfileURL) { [weak page] in page?.openUserInfo(profileURL: $0) }
             if page.entryHintPage > 1, source.html.isEmpty, source.visibleMarkdown == nil, signature == nil {
@@ -324,26 +370,9 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
                 cell.installPageSummary(request, hasAvatar: header.avatarURL != nil)
                 return cell
             }
-            if headerHasReactions(header) {
-                cell.addVotes(like: header.likeCount, chicken: header.chickenLegCount, oppose: header.opposeCount,
-                              liked: header.isLikeClicked, rewarded: header.isChickenLegClicked, opposed: header.isOpposeClicked,
-                              isOwn: header.isOwnPost,
-                              onLike: { [weak page] in page?.handlePostLikeTap(header) },
-                              onChicken: { [weak page] in page?.handlePostChickenLegTap(header) },
-                              onOppose: { [weak page] in page?.handlePostOpposeTap(header) })
-                cell.addAction("favorite", symbol: header.isFavoriteCollected ? "star.fill" : "star", count: header.favoriteCount,
-                               selected: header.isFavoriteCollected, enabled: !header.isFavoriteSubmitting) { [weak page] in page?.handleFavoriteTap() }
-            }
-            if page.showsReplyEntry {
-                cell.addAction("reply", symbol: "arrowshape.turn.up.left", label: "reply-post") { [weak page] in page?.handleReply(toPostHeader: header) }
-                cell.addAction("comment", symbol: "text.bubble") { [weak page] in page?.presentCommentEditor() }
-            }
-            if header.isOwnPost {
-                cell.addAction("edit", symbol: "square.and.pencil", label: "edit-post") { [weak page] in page?.presenter.didTapEditPost() }
-            }
         }
-        cell.floorActions = floorActions(page: page, cell: cell, comment: comment)
-        if let cached = cache.object(forKey: key as NSString), cached.source == source, cached.appearance == request.appearance {
+        configureFloorActions(page: page, cell: cell, comment: comment)
+        if let cached = cache.object(forKey: key as NSString), cached.source == source, cached.appearance.hasSameLayout(as: request.appearance) {
             cell.receiver.install(request, .native(cached.blocks))
         } else {
             cell.onNative = { [weak self] blocks in
@@ -352,17 +381,63 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             cell.renderTask = cell.body.renderer.start(request, deliver: cell.receiver.install)
         }
         if PostSignatureDisplaySettings.shared.showsSignatures, let signature, !signature.isEmpty {
-            let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: AppTypography.signatureFont(), compatibleWith: list.traitCollection)
+            let font = AppTypography.signatureFont()
             cell.loadSignature(signature, pointSize: font.pointSize, for: request)
         }
         return cell
     }
 
+    private func configureFloorActions(page: PostDetailViewController, cell: DetailFloorListCell, comment: Comment?) {
+        cell.floorActions = floorActions(page: page, cell: cell, comment: comment)
+        guard !cell.body.isHidden else { return } // 从后续页进入时，主楼摘要只有菜单。
+        cell.compactCounts = comment == nil
+        cell.replaceActions {
+            if let comment {
+                cell.addVotes(like: comment.likeCount, chicken: comment.chickenLegCount, oppose: comment.opposeCount,
+                              liked: comment.isLikeClicked, rewarded: comment.isChickenLegClicked, opposed: comment.isOpposeClicked,
+                              isOwn: comment.isOwnComment,
+                              onLike: { [weak page] in page?.handleCommentLikeTap(comment) },
+                              onChicken: { [weak page] in page?.handleCommentChickenLegTap(comment) },
+                              onOppose: { [weak page] in page?.handleCommentOpposeTap(comment) })
+                // 回复、引用常驻底栏，本人楼层另有编辑。
+                let floor = comment.anchorID
+                cell.addAction("reply", symbol: "arrowshape.turn.up.left", label: "reply-comment") { [weak page] in page?.handleReply(to: comment) }
+                cell.addAction("quote", symbol: "quote.bubble", label: "quote-comment",
+                               identifier: floor.map { "post-detail-quote-comment-\($0)-\(comment.id)" }) { [weak page] in page?.handleQuote(comment) }
+                if comment.isOwnComment {
+                    cell.addAction("edit", symbol: "square.and.pencil", label: "edit-comment",
+                                   identifier: floor.map { "post-detail-edit-comment-\($0)-\(comment.id)" }) { [weak page] in page?.presenter.didTapEditComment(comment) }
+                }
+            } else if let header = page.currentHeaderContent {
+                if headerHasReactions(header) {
+                    cell.addVotes(like: header.likeCount, chicken: header.chickenLegCount, oppose: header.opposeCount,
+                                  liked: header.isLikeClicked, rewarded: header.isChickenLegClicked, opposed: header.isOpposeClicked,
+                                  isOwn: header.isOwnPost,
+                                  onLike: { [weak page] in page?.handlePostLikeTap(header) },
+                                  onChicken: { [weak page] in page?.handlePostChickenLegTap(header) },
+                                  onOppose: { [weak page] in page?.handlePostOpposeTap(header) })
+                    cell.addAction("favorite", symbol: header.isFavoriteCollected ? "star.fill" : "star", count: header.favoriteCount,
+                                   selected: header.isFavoriteCollected, enabled: !header.isFavoriteSubmitting,
+                                   identifier: "post-detail-favorite") { [weak page] in page?.handleFavoriteTap() }
+                }
+                if page.showsReplyEntry {
+                    cell.addAction("reply", symbol: "arrowshape.turn.up.left", label: "reply-post") { [weak page] in page?.handleReply(toPostHeader: header) }
+                    cell.addAction("comment", symbol: "text.bubble") { [weak page] in page?.presentCommentEditor() }
+                }
+                if header.isOwnPost {
+                    cell.addAction("edit", symbol: "square.and.pencil", label: "edit-post") { [weak page] in page?.presenter.didTapEditPost() }
+                }
+            }
+        }
+    }
+
     private static func bitmapCost(_ blocks: [DetailLayoutBlock]) -> Int {
         blocks.reduce(0) { cost, block in
             switch block {
-            case .text(let text): return cost + text.tiles.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
-            case .quote(let nested), .tabs(_, let nested): return cost + bitmapCost(nested)
+            case .text(let text):
+                let bytes = text.tiles.reduce(0) { $0 + $1.image.bytesPerRow * $1.image.height }
+                return cost + bytes * (text.alternatePalette == nil ? 1 : 2)
+            case .quote(let nested, _), .tabs(_, _, let nested): return cost + bitmapCost(nested)
             case .widget: return cost
             }
         }
@@ -380,7 +455,32 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         data.apply(snapshot, animatingDifferences: false)
     }
 
-    /// 只重配主楼：点赞、收藏、风险提示只改主楼，整页重配会让回复的签名和网页回退正文清空后再回填。
+    func refreshReactions(commentID: String? = nil) {
+        guard let page else { return }
+        for (row, key) in zip(rows, keys) {
+            let comment: Comment?
+            switch row {
+            case .header where commentID == nil: comment = nil
+            case .comment(let index) where page.comments[index].id == commentID: comment = page.comments[index]
+            default: continue
+            }
+            // 离屏楼层下次绑定时从模型读最新状态，已绑定的楼层只更新底栏和菜单。
+            guard let path = data.indexPath(for: key), let cell = view.cellForItem(at: path) as? DetailFloorListCell,
+                  cell.request?.id == key else { continue }
+            configureFloorActions(page: page, cell: cell, comment: comment)
+        }
+    }
+
+    func refreshReplyActions() {
+        guard let page else { return }
+        for path in view.indexPathsForVisibleItems {
+            guard rows.indices.contains(path.item), case .comment(let index) = rows[path.item],
+                  page.comments.indices.contains(index), let cell = view.cellForItem(at: path) as? DetailFloorListCell,
+                  cell.request?.id == keys[path.item] else { continue }
+            configureFloorActions(page: page, cell: cell, comment: page.comments[index])
+        }
+    }
+
     func refreshHeader() {
         guard let key = keys.first(where: { $0.hasPrefix("post-") }) else { return }
         refresh(key)
@@ -395,21 +495,33 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
 
     private func updateHeight(_ cell: DetailFloorListCell, key: String) {
         guard let index = data.indexPath(for: key), view.bounds.width > 0 else { return }
+        let width = appearance.width
+        guard cell.request?.appearance.width == max(1, width - cell.textIndent) else { return }
         let height = cell.measuredHeight(width: view.bounds.width)
         // 已量过的楼层在复用时先收到正文、后收到签名；不能用半成品缩短列表。
-        if let measured = heights[key], !cell.isSettled, height < measured { return }
-        let old = heights[key] ?? estimatedHeight(for: key)
+        let estimate = heights[key]?.estimate(at: width)
+        if let estimate, !cell.isSettled, height < estimate { return }
+        let old = estimate ?? estimatedHeight(for: key)
+        heights[key, default: FloorHeights(latest: (width, height))].record(width: width, height: height)
         guard abs(old - height) >= 0.5 else { return }
-        heights[key] = height
         let context = UICollectionViewFlowLayoutInvalidationContext()
         context.invalidateFlowLayoutDelegateMetrics = true
-        // 布局失效期间 flow 可能返回零尺寸。仅补偿确实位于视口上方、已经显示过的楼层。
-        let visibleTop = view.contentOffset.y + view.adjustedContentInset.top
-        if visibleTop > 0, view.indexPath(for: cell) == index, cell.frame.height > 0,
-           cell.frame.maxY <= visibleTop {
-            context.contentOffsetAdjustment.y = height - old
-        }
+        context.contentOffsetAdjustment.y = heightOffsetAdjustment(for: cell, at: index, heightChange: height - old)
         flow.invalidateLayout(with: context)
+    }
+
+    private var bottomOffsetY: CGFloat {
+        max(-view.adjustedContentInset.top, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
+    }
+
+    func heightOffsetAdjustment(for cell: DetailFloorListCell, at index: IndexPath, heightChange: CGFloat) -> CGFloat {
+        // 到底松手后由系统决定回弹落点，上方楼层回写高度时再推一次会让减速无法结束。
+        if userScrollPhase == .decelerating && view.contentOffset.y >= bottomOffsetY { return 0 }
+        let visibleTop = view.contentOffset.y + view.adjustedContentInset.top
+        // 布局失效期间 flow 可能返回零尺寸。仅补偿确实位于视口上方、已经显示过的楼层。
+        guard visibleTop > 0, view.indexPath(for: cell) == index,
+              cell.frame.height > 0, cell.frame.maxY <= visibleTop else { return 0 }
+        return heightChange
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
@@ -423,12 +535,15 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             sizingEntryHint.configure(page: page.entryHintPage, afterJump: page.hasJumpedCommentPage, traits: collectionView.traitCollection)
             return CGSize(width: width, height: sizingEntryHint.height(for: width))
         }
+        if key == "reply-pages" {
+            return CGSize(width: collectionView.bounds.width, height: DetailReplyPaginationCell.height(for: collectionView.traitCollection))
+        }
         if key == "filter", let page {
             let width = max(1, collectionView.bounds.width)
             sizingFilterBanner.configure(text: page.authorFilterBannerText)
             return CGSize(width: width, height: sizingFilterBanner.height(for: width))
         }
-        return CGSize(width: max(1, collectionView.bounds.width), height: heights[key] ?? estimatedHeight(for: key))
+        return CGSize(width: max(1, collectionView.bounds.width), height: heights[key]?.estimate(at: previousAppearance?.width ?? appearance.width) ?? estimatedHeight(for: key))
     }
 
     private func estimatedHeight(for key: String) -> CGFloat {
@@ -494,7 +609,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { finishUserScroll() }
+        if decelerate { userScrollPhase = .decelerating } else { finishUserScroll() }
         page?.scrollViewDidEndDragging(scrollView, willDecelerate: decelerate)
     }
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -503,7 +618,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     }
 
     private func finishUserScroll() {
-        userScrollInProgress = false
+        userScrollPhase = .idle
         flushAppendIfPossible()
     }
 }
@@ -531,7 +646,7 @@ extension PostDetailCollectionList {
         view.layoutIfNeeded()
         // 正文和签名异步撑高前面的楼层；首屏揭开前按实际高度校准深链的目标位置。
         if let key = pendingAnchorKey, let path = data.indexPath(for: key) {
-            scroll(to: path.item, position: .centeredVertically)
+            scroll(to: path.item, position: .top)
             view.layoutIfNeeded()
         }
         let floors = view.visibleCells.compactMap { $0 as? DetailFloorListCell }
@@ -551,7 +666,8 @@ extension PostDetailCollectionList {
 
 private extension PostDetailCollectionList {
     func headerHasReactions(_ header: PostDetailHeaderContent) -> Bool {
-        [header.likeCount, header.chickenLegCount, header.opposeCount, header.favoriteCount].contains { $0 != nil }
+        header.isLikeClicked || header.isFavoriteCollected ||
+            [header.likeCount, header.chickenLegCount, header.opposeCount, header.favoriteCount].contains { $0 != nil }
     }
 
     internal func floorActions(page: PostDetailViewController, cell: DetailFloorListCell, comment: Comment?) -> [DetailFloorListCell.FloorAction] {
@@ -584,6 +700,22 @@ private extension PostDetailCollectionList {
         // 菜单：复制、查看相关对话（有明确正整数楼层的评论）、投放鸡腿（非本人）、只看 TA（作者可展示时）、编辑。引用在底栏。
         if let comment {
             if let floor = CommentReplyRelationParser.floorNumber(for: comment), floor > 0 {
+                if comment.isPinnedCopy {
+                    add("original-floor", UIImage(systemName: "arrow.turn.down.right")) {
+                        $0.revealOriginalFloor(floor)
+                    }
+                }
+                if let ids = page.ownerPinnedCommentIDs, comment.pinTargetID != nil {
+                    let pinned = ids.contains(comment.id)
+                    add(pinned ? "unpin" : "pin", UIImage(systemName: pinned ? "pin.slash" : "pin")) { page in
+                        page.actionConfirmationPresenter(page, pinned ? .unpinComment : .pinComment) { [weak page] in
+                            Task { @MainActor in
+                                guard let page, await page.presenter.confirmCommentPin(comment, pinned: !pinned) else { return }
+                                page.reloadAfterCommentPin()
+                            }
+                        }
+                    }
+                }
                 add("thread-replies", UIImage(systemName: "arrow.turn.down.right")) {
                     $0.presenter.didTapThreadedReplies(for: comment)
                 }
@@ -610,7 +742,7 @@ extension PostDetailCollectionList {
         guard keys.indices.contains(row) else { return }
         highlightedFloor?.clearAnchorHighlight()
         pendingAnchorKey = keys[row]
-        scroll(to: row, position: .centeredVertically)
+        scroll(to: row, position: .top)
         view.layoutIfNeeded()
         showPendingHighlight(on: view.cellForItem(at: IndexPath(item: row, section: 0)))
     }
@@ -625,7 +757,7 @@ extension PostDetailCollectionList {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         pendingAnchorKey = nil
-        userScrollInProgress = true
+        userScrollPhase = .dragging
         if retryOnNextDrag { resetPagination() }
     }
 
@@ -657,7 +789,9 @@ private final class DetailCollectionView: UICollectionView {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if #available(iOS 17.0, *) { return }
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle { onAppearanceChange?() }
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            onAppearanceChange?()
+        }
     }
 
     override func touchesShouldCancel(in view: UIView) -> Bool {

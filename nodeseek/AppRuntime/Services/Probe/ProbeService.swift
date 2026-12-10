@@ -40,13 +40,14 @@ struct ProbeConnectionInfo: Sendable {
     let nodes: [ProbeNode]
 }
 
-nonisolated protocol ProbeFetching: Sendable {
-    func testConnection(baseURL: URL, adapterID: String) async throws -> ProbeConnectionInfo
+protocol ProbeFetching: Sendable {
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?) async throws -> ProbeConnectionInfo
     func snapshot(for instance: ProbeInstance, reloadNodes: Bool) async throws -> ProbeSnapshot
     func history(for instance: ProbeInstance, nodeID: String, hours: Int) async throws -> [ProbeHistoryPoint]
     func networkHistory(for instance: ProbeInstance, nodeID: String, hours: Int) async throws -> [ProbeNetworkSeries]
     /// 探针被修改或删除后清掉内存缓存。
     func forget(instanceID: UUID) async
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?, instanceID: UUID) async throws -> ProbeConnectionInfo
     func testConnection(baseURL: URL, adapterID: String, instanceID: UUID) async throws -> ProbeConnectionInfo
 }
 
@@ -54,14 +55,23 @@ extension ProbeFetching {
     func networkHistory(for instance: ProbeInstance, nodeID: String, hours: Int) async throws -> [ProbeNetworkSeries] {
         throw ProbeFetchError.unsupported
     }
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?, instanceID: UUID) async throws -> ProbeConnectionInfo {
+        try await testConnection(baseURL: baseURL, adapterID: adapterID, apiKey: apiKey)
+    }
     func testConnection(baseURL: URL, adapterID: String, instanceID: UUID) async throws -> ProbeConnectionInfo {
-        try await testConnection(baseURL: baseURL, adapterID: adapterID)
+        try await testConnection(baseURL: baseURL, adapterID: adapterID, apiKey: nil)
+    }
+}
+
+extension ProbeFetching {
+    func testConnection(baseURL: URL, adapterID: String) async throws -> ProbeConnectionInfo {
+        try await testConnection(baseURL: baseURL, adapterID: adapterID, apiKey: nil)
     }
 }
 
 /// 探针网络请求。使用独立的临时会话：不带 Cookie、不落盘缓存，与 NodeSeek 登录态完全隔离。
 actor ProbeService: ProbeFetching {
-    static let shared = ProbeService()
+    static let shared = ProbeService(apiKeyForInstance: { try ProbeKeychain.shared.apiKey(for: $0) })
 
     /// 节点列表变化不频繁，缓存一段时间，刷新时只请求最新状态。
     private static let nodesTTL: TimeInterval = 600
@@ -70,20 +80,38 @@ actor ProbeService: ProbeFetching {
     /// 响应体上限，防止异常响应占用过多内存。
     private static let maxResponseBytes = 8 * 1024 * 1024
 
+    private struct Endpoint: Equatable, Sendable {
+        let baseURL: URL
+        let adapterID: String
+        let apiKey: String?
+    }
+
+    private struct HistoryRequest: Hashable {
+        let instanceID: UUID
+        let nodeID: String
+        let hours: Int
+    }
+
     private let registry: ProbeAdapterRegistry
     private let session: URLSession
     private let sessions: ProbeSessionStoring
-    private var nodeCache: [UUID: (nodes: [ProbeNode], at: Date)] = [:]
-    private var historyCache: [String: (points: [ProbeHistoryPoint], at: Date)] = [:]
-    private var historyTasks: [String: Task<[ProbeHistoryPoint], Error>] = [:]
+    private let apiKeyForInstance: @Sendable (ProbeInstance) throws -> String?
+    private var nodeCache: [UUID: (endpoint: Endpoint, nodes: [ProbeNode], at: Date)] = [:]
+    private var historyCache: [HistoryRequest: (endpoint: Endpoint, points: [ProbeHistoryPoint], at: Date)] = [:]
+    private var historyTasks: [HistoryRequest: (id: UUID, endpoint: Endpoint, task: Task<[ProbeHistoryPoint], Error>)] = [:]
     private var generations: [UUID: Int] = [:]
     private var networkCache: [String: (series: [ProbeNetworkSeries], at: Date)] = [:]
     private var networkTasks: [String: Task<[ProbeNetworkSeries], Error>] = [:]
 
-    init(registry: ProbeAdapterRegistry = .shared, session: URLSession? = nil,
-         sessions: ProbeSessionStoring = KeychainProbeSessionStore.shared) {
+    init(
+        registry: ProbeAdapterRegistry = .shared,
+        session: URLSession? = nil,
+        sessions: ProbeSessionStoring = KeychainProbeSessionStore.shared,
+        apiKeyForInstance: @escaping @Sendable (ProbeInstance) throws -> String? = { _ in nil }
+    ) {
         self.registry = registry
         self.sessions = sessions
+        self.apiKeyForInstance = apiKeyForInstance
         if let session {
             self.session = session
         } else {
@@ -98,23 +126,33 @@ actor ProbeService: ProbeFetching {
         }
     }
 
-    func testConnection(baseURL: URL, adapterID: String) async throws -> ProbeConnectionInfo {
-        try await testConnection(baseURL: baseURL, adapterID: adapterID, instanceID: UUID())
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?) async throws -> ProbeConnectionInfo {
+        try await testConnection(baseURL: baseURL, adapterID: adapterID, apiKey: apiKey, instanceID: UUID())
     }
 
     func testConnection(baseURL: URL, adapterID: String, instanceID: UUID) async throws -> ProbeConnectionInfo {
+        try await testConnection(baseURL: baseURL, adapterID: adapterID, apiKey: nil, instanceID: instanceID)
+    }
+
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?, instanceID: UUID) async throws -> ProbeConnectionInfo {
         let engine = try engine(adapterID)
+        let apiKey = try usableAPIKey(apiKey, engine: engine)
         var version: String?
         if engine.spec.requests["version"] != nil, let versionSource = engine.spec.version {
             // 版本只是展示信息，拿不到不影响连接。
-            version = try? engine.version(from: await load(versionSource.request, engine: engine, baseURL: baseURL))
+            version = try? engine.version(from: await load(versionSource.request, engine: engine, baseURL: baseURL, apiKey: apiKey, instanceID: instanceID))
         }
         for check in Set((engine.spec.preflight ?? []).map(\.request)) {
-            try engine.runChecks(for: check, object: await load(check, engine: engine, baseURL: baseURL))
+            let object = try await load(check, engine: engine, baseURL: baseURL, apiKey: apiKey, instanceID: instanceID)
+            do {
+                try engine.runChecks(for: check, object: object)
+            } catch ProbeFetchError.privateSite where apiKey != nil {
+                // 面板设置仍是私有，让节点和状态请求验证本次凭据。
+            }
         }
-        let nodes = try engine.nodes(from: await load(engine.spec.nodes.request, engine: engine, baseURL: baseURL, instanceID: instanceID))
+        let nodes = try engine.nodes(from: await load(engine.spec.nodes.request, engine: engine, baseURL: baseURL, apiKey: apiKey, instanceID: instanceID))
         // 再请求一次状态，确认最新状态接口也可用（例如面板版本过旧没有 rpc2）。
-        _ = try engine.statuses(from: await load(engine.spec.status.request, engine: engine, baseURL: baseURL, instanceID: instanceID))
+        _ = try engine.statuses(from: await load(engine.spec.status.request, engine: engine, baseURL: baseURL, apiKey: apiKey, instanceID: instanceID))
         return ProbeConnectionInfo(version: version, nodes: nodes)
     }
 
@@ -124,15 +162,17 @@ actor ProbeService: ProbeFetching {
             throw ProbeFetchError.unauthorized
         }
         let engine = try engine(instance.adapterID)
+        let endpoint = try endpoint(for: instance, engine: engine)
         let nodes: [ProbeNode]
-        if !reloadNodes, let cached = nodeCache[instance.id], Date().timeIntervalSince(cached.at) < Self.nodesTTL {
+        if !reloadNodes, let cached = nodeCache[instance.id], cached.endpoint == endpoint,
+           Date().timeIntervalSince(cached.at) < Self.nodesTTL {
             nodes = cached.nodes
         } else {
-            nodes = try engine.nodes(from: await load(engine.spec.nodes.request, engine: engine, baseURL: instance.baseURL, instanceID: instance.id))
+            nodes = try engine.nodes(from: await load(engine.spec.nodes.request, engine: engine, baseURL: endpoint.baseURL, apiKey: endpoint.apiKey, instanceID: instance.id))
             guard generation == generations[instance.id, default: 0] else { throw CancellationError() }
-            nodeCache[instance.id] = (nodes, Date())
+            nodeCache[instance.id] = (endpoint, nodes, Date())
         }
-        let statusObject = try await load(engine.spec.status.request, engine: engine, baseURL: instance.baseURL, instanceID: instance.id)
+        let statusObject = try await load(engine.spec.status.request, engine: engine, baseURL: endpoint.baseURL, apiKey: endpoint.apiKey, instanceID: instance.id)
         guard generation == generations[instance.id, default: 0] else { throw CancellationError() }
         return ProbeSnapshot(nodes: nodes, statuses: try engine.statuses(from: statusObject), fetchedAt: Date())
     }
@@ -142,22 +182,28 @@ actor ProbeService: ProbeFetching {
         if instance.requiresAuthentication == true, sessions.session(instanceID: instance.id, baseURL: instance.baseURL) == nil {
             throw ProbeFetchError.unauthorized
         }
-        let key = "\(instance.id.uuidString)/\(generation)/\(nodeID)/\(hours)"
-        if let cached = historyCache[key], Date().timeIntervalSince(cached.at) < Self.historyTTL {
-            return cached.points
-        }
-        // 同一节点的并发请求（列表滚动、详情页）合并成一次。
-        if let running = historyTasks[key] { return try await running.value }
         let engine = try engine(instance.adapterID)
         guard let request = engine.spec.history?.request else { return [] }
-        let task = Task { [baseURL = instance.baseURL] in
-            try engine.history(from: await self.load(request, engine: engine, baseURL: baseURL, nodeID: nodeID, hours: hours, instanceID: instance.id))
+        let endpoint = try endpoint(for: instance, engine: engine)
+        let key = HistoryRequest(instanceID: instance.id, nodeID: nodeID, hours: hours)
+        if let cached = historyCache[key], cached.endpoint == endpoint, Date().timeIntervalSince(cached.at) < Self.historyTTL {
+            return cached.points
         }
-        historyTasks[key] = task
-        defer { historyTasks[key] = nil }
+        // 合并同一节点的请求，同时让换 Key 后的请求走新连接。
+        if let running = historyTasks[key], running.endpoint == endpoint { return try await running.task.value }
+        historyTasks[key]?.task.cancel()
+        let id = UUID()
+        let task = Task {
+            try engine.history(from: await self.load(request, engine: engine, baseURL: endpoint.baseURL,
+                                                    apiKey: endpoint.apiKey, nodeID: nodeID, hours: hours, instanceID: instance.id))
+        }
+        historyTasks[key] = (id, endpoint, task)
+        defer {
+            if historyTasks[key]?.id == id { historyTasks[key] = nil }
+        }
         let points = try await task.value
-        guard generation == generations[instance.id, default: 0] else { throw CancellationError() }
-        historyCache[key] = (points, Date())
+        guard generation == generations[instance.id, default: 0], historyTasks[key]?.id == id else { throw CancellationError() }
+        historyCache[key] = (endpoint, points, Date())
         return points
     }
 
@@ -178,11 +224,12 @@ actor ProbeService: ProbeFetching {
         }
         let engine = try engine(instance.adapterID)
         guard let mapping = engine.spec.network else { throw ProbeFetchError.unsupported }
+        let endpoint = try endpoint(for: instance, engine: engine)
         let task = Task {
-            let object = try await self.load(mapping.request, engine: engine, baseURL: instance.baseURL,
-                                             nodeID: nodeID, hours: hours, instanceID: instance.id)
+            let object = try await self.load(mapping.request, engine: engine, baseURL: endpoint.baseURL,
+                                             apiKey: endpoint.apiKey, nodeID: nodeID, hours: hours, instanceID: instance.id)
             var names: [String: String] = [:]
-            if mapping.format == "cfsm", let config = try? await self.load("version", engine: engine, baseURL: instance.baseURL) {
+            if mapping.format == "cfsm", let config = try? await self.load("version", engine: engine, baseURL: endpoint.baseURL, apiKey: endpoint.apiKey) {
                 names = ProbeNetworkParser.cfsmNames(config)
             }
             return try ProbeNetworkParser.history(adapter: mapping.format, object: object, names: names)
@@ -201,12 +248,31 @@ actor ProbeService: ProbeFetching {
     func forget(instanceID: UUID) {
         generations[instanceID, default: 0] += 1
         nodeCache[instanceID] = nil
-        historyCache = historyCache.filter { !$0.key.hasPrefix(instanceID.uuidString) }
-        for (key, task) in historyTasks where key.hasPrefix(instanceID.uuidString) { task.cancel() }
-        historyTasks = historyTasks.filter { !$0.key.hasPrefix(instanceID.uuidString) }
+        historyCache = historyCache.filter { $0.key.instanceID != instanceID }
+        for key in historyTasks.keys.filter({ $0.instanceID == instanceID }) {
+            historyTasks.removeValue(forKey: key)?.task.cancel()
+        }
         networkCache = networkCache.filter { !$0.key.hasPrefix(instanceID.uuidString) }
         for (key, task) in networkTasks where key.hasPrefix(instanceID.uuidString) { task.cancel() }
         networkTasks = networkTasks.filter { !$0.key.hasPrefix(instanceID.uuidString) }
+    }
+
+    private func endpoint(for instance: ProbeInstance, engine: ProbeAdapterEngine) throws -> Endpoint {
+        let apiKey: String?
+        if case .header = engine.spec.auth {
+            apiKey = try usableAPIKey(apiKeyForInstance(instance), engine: engine)
+        } else {
+            apiKey = nil
+        }
+        return Endpoint(baseURL: instance.baseURL, adapterID: instance.adapterID, apiKey: apiKey)
+    }
+
+    private func usableAPIKey(_ value: String?, engine: ProbeAdapterEngine) throws -> String? {
+        guard case .header = engine.spec.auth,
+              let key = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { return nil }
+        guard key.rangeOfCharacter(from: .controlCharacters) == nil else { throw ProbeFetchError.unauthorized }
+        return key
     }
 
     private func engine(_ id: String) throws -> ProbeAdapterEngine {
@@ -214,10 +280,11 @@ actor ProbeService: ProbeFetching {
         return engine
     }
 
-    private func load(_ name: String, engine: ProbeAdapterEngine, baseURL: URL, nodeID: String? = nil, hours: Int? = nil, instanceID: UUID? = nil) async throws -> Any {
+    private func load(_ name: String, engine: ProbeAdapterEngine, baseURL: URL, apiKey: String? = nil,
+                      nodeID: String? = nil, hours: Int? = nil, instanceID: UUID? = nil) async throws -> Any {
         var request: URLRequest
         do {
-            request = try engine.request(name, baseURL: baseURL, nodeID: nodeID, hours: hours)
+            request = try engine.request(name, baseURL: baseURL, nodeID: nodeID, hours: hours, token: apiKey)
         } catch {
             throw ProbeFetchError.unsupported
         }
@@ -238,7 +305,11 @@ actor ProbeService: ProbeFetching {
         if !(200..<300).contains(http.statusCode) {
             AppLog.info(.service, "probe \(engine.spec.id) \(name) http \(http.statusCode)")
         }
-        return try engine.json(from: data, httpStatus: http.statusCode)
+        do {
+            return try engine.json(from: data, httpStatus: http.statusCode)
+        } catch ProbeFetchError.privateSite where apiKey != nil {
+            throw ProbeFetchError.unauthorized
+        }
     }
 }
 

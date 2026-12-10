@@ -22,10 +22,10 @@ final class ProbeServerDetailViewController: UIViewController, UIGestureRecogniz
     private let networkPanel = ProbeNetworkPanelView(frame: .zero)
 
     private let scrollView = UIScrollView()
-    private let titleLabel = ProbeStyle.label(.systemFont(ofSize: 28, weight: .heavy), lines: 2)
+    private let titleLabel = ProbeStyle.label(AppTypography.font(exactPointSize: 28, weight: .heavy), lines: 2)
     private let statusView = ProbeStatusView()
     private let metaLabel = ProbeStyle.label(ProbeStyle.mono(11), .secondaryLabel, lines: 0)
-    private let staleLabel = ProbeStyle.label(.systemFont(ofSize: 12, weight: .medium), .secondaryLabel, lines: 0)
+    private let staleLabel = ProbeStyle.label(AppTypography.font(exactPointSize: 12, weight: .medium), .secondaryLabel, lines: 0)
     private let cpuValueLabel = UILabel()
     private let cpuCaptionLabel = ProbeStyle.label(ProbeStyle.mono(10.5, .medium), .secondaryLabel)
     /// 当前曲线的采样，和 chart.values 一一对应。
@@ -36,7 +36,7 @@ final class ProbeServerDetailViewController: UIViewController, UIGestureRecogniz
     private let chartStartLabel = ProbeStyle.label(ProbeStyle.mono(10), .tertiaryLabel)
     private let chartEndLabel = ProbeStyle.label(ProbeStyle.mono(10), .tertiaryLabel)
     private let chartScaleLabel = ProbeStyle.label(ProbeStyle.mono(10), .tertiaryLabel)
-    private let chartMessageLabel = ProbeStyle.label(.systemFont(ofSize: 12), .secondaryLabel)
+    private let chartMessageLabel = ProbeStyle.label(AppTypography.font(exactPointSize: 12), .secondaryLabel)
     private let rangeControl = UISegmentedControl(items: Range.allCases.map(\.title))
     private let memoryTile = ProbeDetailTile(title: "内存", metric: .memory)
     private let diskTile = ProbeDetailTile(title: "硬盘", metric: .disk)
@@ -275,7 +275,7 @@ final class ProbeServerDetailViewController: UIViewController, UIGestureRecogniz
         }
         if let tags = node.tags, !tags.isEmpty { planStack.addArrangedSubview(Self.planRow("标签", tags.joined(separator: " · "))) }
         if let remark = node.remark {
-            let label = ProbeStyle.label(.systemFont(ofSize: 13), .secondaryLabel, lines: 0)
+            let label = ProbeStyle.label(AppTypography.font(exactPointSize: 13), .secondaryLabel, lines: 0)
             label.text = remark
             planStack.addArrangedSubview(Self.planSection("公开备注", label))
         }
@@ -286,7 +286,7 @@ final class ProbeServerDetailViewController: UIViewController, UIGestureRecogniz
         let titleLabel = ProbeStyle.label(ProbeStyle.mono(11, .medium), .secondaryLabel)
         titleLabel.text = title
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let valueLabel = ProbeStyle.label(.systemFont(ofSize: 14, weight: .semibold), color, lines: 2)
+        let valueLabel = ProbeStyle.label(AppTypography.font(exactPointSize: 14, weight: .semibold), color, lines: 2)
         valueLabel.text = value
         valueLabel.textAlignment = .right
         let row = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
@@ -320,7 +320,7 @@ final class ProbeServerDetailViewController: UIViewController, UIGestureRecogniz
         let remaining = traffic.isOver
             ? "超出 \(ProbeFormat.bytes(traffic.used - traffic.limit))"
             : "剩余 \(ProbeFormat.bytes(traffic.limit - traffic.used))"
-        let detail = ProbeStyle.label(.systemFont(ofSize: 12), .secondaryLabel, lines: 0)
+        let detail = ProbeStyle.label(AppTypography.font(exactPointSize: 12), .secondaryLabel, lines: 0)
         detail.text = [remaining, traffic.mode.title, traffic.resetDay.map { "每月 \($0) 日重置" }].compactMap { $0 }.joined(separator: " · ")
         let stack = UIStackView(arrangedSubviews: [header, meter, detail])
         stack.axis = .vertical
@@ -364,7 +364,7 @@ final class ProbeServerDetailViewController: UIViewController, UIGestureRecogniz
                 chartSamples = []
                 clearHighlight()
                 chart.values = []
-                chartMessageLabel.text = ProbeFetchError.from(error).message
+                chartMessageLabel.text = ProbeFetchError.from(error).message(forAdapter: viewModel.instance(id: entry.instanceID)?.adapterID)
                 return
             }
             guard !Task.isCancelled else { return }
@@ -530,7 +530,7 @@ final class ProbeDetailTile: UIView {
             .font: ProbeStyle.digits(22), .foregroundColor: color ?? (dimmed ? .secondaryLabel : .label),
         ])
         if metric == .network, value != "—" {
-            text.append(NSAttributedString(string: "/s", attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: UIColor.secondaryLabel]))
+            text.append(NSAttributedString(string: "/s", attributes: [.font: AppTypography.font(exactPointSize: 11, weight: .bold), .foregroundColor: UIColor.secondaryLabel]))
         }
         valueLabel.attributedText = text
         meter.isHidden = true

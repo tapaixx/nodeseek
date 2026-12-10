@@ -38,6 +38,7 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
     private(set) var currentSnapshot: ThreadedReplyPanelSnapshot?
     private var rows: [Row] = []
     private var keys: [String] = []
+    private var disclosures: [String: DetailBlockStack.DisclosureState] = [:]
     private var heights: [String: CGFloat] = [:]
     private var renderGeneration = 0
     private var previousAppearance: DetailTextAppearance?
@@ -114,6 +115,8 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
         presentationController?.delegate = self
         configureHierarchy()
         registerTraitUpdates()
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshAppearanceIfNeeded),
+                                               name: AppTextSizeSettings.didChangeNotification, object: nil)
         startSubscription()
     }
 
@@ -144,11 +147,7 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.text = DetailListStrings.text("thread-replies")
-        titleLabel.font = UIFontMetrics(forTextStyle: .title3).scaledFont(
-            for: .systemFont(ofSize: 20, weight: .bold),
-            compatibleWith: traitCollection
-        )
-        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.font = AppTypography.font(basePointSize: 20, weight: .bold)
         titleLabel.textColor = .label
         titleLabel.accessibilityTraits = .header
         titleLabel.accessibilityIdentifier = "threaded-replies-title"
@@ -187,11 +186,7 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
         statusSpinner.hidesWhenStopped = true
         statusSpinner.color = .secondaryLabel
 
-        statusLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .systemFont(ofSize: 13, weight: .regular),
-            compatibleWith: traitCollection
-        )
-        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.font = AppTypography.font(basePointSize: 13, weight: .regular)
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 0
         statusLabel.textAlignment = .natural
@@ -201,7 +196,6 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
         actionConfig.cornerStyle = .capsule
         actionConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
         statusActionButton.configuration = actionConfig
-        statusActionButton.titleLabel?.adjustsFontForContentSizeCategory = true
         statusActionButton.setContentHuggingPriority(.required, for: .horizontal)
         statusActionButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusActionButton.isHidden = true
@@ -268,7 +262,7 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
 
     private func registerTraitUpdates() {
         if #available(iOS 17.0, *) {
-            registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: Self, _) in
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
                 self.refreshAppearanceIfNeeded()
             }
         }
@@ -278,30 +272,27 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if #available(iOS 17.0, *) { return }
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
-            || previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             refreshAppearanceIfNeeded()
         }
     }
 
     private var currentAppearance: DetailTextAppearance {
-        let font = UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: AppTypography.commentBodyFont(),
-            compatibleWith: traitCollection
-        )
-        return DetailTextAppearance(
+        DetailTextAppearance(
             width: max(1, collectionView.bounds.width),
-            pointSize: font.pointSize,
+            pointSize: AppTypography.commentBodyFont().pointSize,
             scale: traitCollection.displayScale,
             dark: traitCollection.userInterfaceStyle == .dark
         )
     }
 
-    private func refreshAppearanceIfNeeded() {
+    @objc private func refreshAppearanceIfNeeded() {
         guard collectionView.bounds.width > 0 else { return }
         let appearance = currentAppearance
         guard previousAppearance != appearance else { return }
+        let sameLayout = previousAppearance?.hasSameLayout(as: appearance) == true
         previousAppearance = appearance
+        guard !sameLayout else { return }
         heights.removeAll()
         if let snapshot = currentSnapshot {
             apply(snapshot, reconfigureExisting: true)
@@ -383,6 +374,7 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
         rows = nextRows
         keys = nextKeys
         let validKeys = Set(nextKeys)
+        disclosures = disclosures.filter { validKeys.contains($0.key) }
         heights = heights.filter { validKeys.contains($0.key) }
 
         var diff = NSDiffableDataSourceSnapshot<Int, String>()
@@ -625,8 +617,11 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
             baseURL: coordinator.baseURL
         )
 
+        let disclosureState = disclosures[key] ?? DetailBlockStack.DisclosureState()
+        disclosures[key] = disclosureState
         cell.configure(
             request: request,
+            disclosureState: disclosureState,
             comment: comment,
             floor: floor,
             parentFloor: parentFloor,
@@ -658,6 +653,8 @@ final class ThreadedRepliesSheetViewController: UIViewController, UICollectionVi
     private func updateCellHeight(_ cell: ThreadedReplyCell, key: String) {
         guard let indexPath = dataSource.indexPath(for: key), collectionView.bounds.width > 0 else { return }
         let measured = cell.measuredHeight(width: collectionView.bounds.width)
+        // 折叠区先恢复标题、再异步装入正文，期间保留已测得的高度。
+        if cell.isLayingOutDisclosures, let previous = heights[key], measured < previous { return }
         let old = heights[key] ?? estimatedHeight(for: key)
         guard abs(old - measured) >= 0.5 else { return }
         heights[key] = measured
@@ -758,24 +755,18 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         avatarView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(authorTapped)))
         contentView.addSubview(avatarView)
 
-        authorLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: AppTypography.commentAuthorFont(),
-            compatibleWith: traitCollection
-        )
+        authorLabel.font = AppTypography.commentAuthorFont()
         authorLabel.textColor = .label
-        authorLabel.adjustsFontForContentSizeCategory = true
         authorLabel.numberOfLines = 1
         authorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         authorLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(authorTapped)))
 
         posterBadge.text = DetailListStrings.text("poster")
         posterBadge.textColor = .systemOrange
-        posterBadge.adjustsFontForContentSizeCategory = true
         posterBadge.setContentHuggingPriority(.required, for: .horizontal)
         posterBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         floorLabel.textColor = .tertiaryLabel
-        floorLabel.adjustsFontForContentSizeCategory = true
         floorLabel.setContentHuggingPriority(.required, for: .horizontal)
         floorLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -788,13 +779,11 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         headerRow.addArrangedSubview(floorLabel)
 
         parentBadgeLabel.textColor = .secondaryLabel
-        parentBadgeLabel.adjustsFontForContentSizeCategory = true
         parentBadgeLabel.numberOfLines = 1
         parentBadgeLabel.isHidden = true
 
         placeholderLabel.text = DetailListStrings.text("thread-no-markdown")
         placeholderLabel.textColor = .secondaryLabel
-        placeholderLabel.adjustsFontForContentSizeCategory = true
         placeholderLabel.numberOfLines = 0
         placeholderLabel.isHidden = true
 
@@ -877,8 +866,11 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         bottomHighlightDivider.isHidden = true
     }
 
+    var isLayingOutDisclosures: Bool { bodyStack.isLayingOutDisclosures }
+
     func configure(
         request: DetailFloorRequest,
+        disclosureState: DetailBlockStack.DisclosureState,
         comment: Comment,
         floor: Int,
         parentFloor: Int?,
@@ -905,10 +897,9 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         let clampedDepth = max(0, min(visualDepth, ThreadedReplyNode.maxVisualDepth))
         avatarLeadingConstraint.constant = Metrics.outerInset + CGFloat(clampedDepth) * Metrics.indentStep
 
-        let metrics = UIFontMetrics(forTextStyle: .subheadline)
-        let smallFont = metrics.scaledFont(for: AppTypography.commentMetadataFont(), compatibleWith: traitCollection)
-        let badgeFont = metrics.scaledFont(for: AppTypography.commentBadgeFont(), compatibleWith: traitCollection)
-        let authorFont = metrics.scaledFont(for: AppTypography.commentAuthorFont(), compatibleWith: traitCollection)
+        let smallFont = AppTypography.commentMetadataFont()
+        let badgeFont = AppTypography.commentBadgeFont()
+        let authorFont = AppTypography.commentAuthorFont()
 
         authorLabel.font = authorFont
         authorLabel.text = comment.authorName
@@ -945,6 +936,7 @@ private final class ThreadedReplyCell: UICollectionViewCell {
             connectsFromTop: connectsFromTop
         )
 
+        bodyStack.disclosureState = disclosureState
         bodyStack.renderer = renderer
         bodyStack.appearance = request.appearance
         bodyStack.viewport = viewport
@@ -967,10 +959,7 @@ private final class ThreadedReplyCell: UICollectionViewCell {
                 onSizeChange()
             }
         } else {
-            placeholderLabel.font = UIFontMetrics(forTextStyle: .body).scaledFont(
-                for: AppTypography.commentMetadataFont(),
-                compatibleWith: traitCollection
-            )
+            placeholderLabel.font = AppTypography.commentMetadataFont()
             placeholderLabel.isHidden = false
             bodyStack.isHidden = true
             onSizeChange()
@@ -1131,7 +1120,6 @@ private final class ThreadedReplyEmptyCell: UICollectionViewCell {
         label.textColor = .secondaryLabel
         label.textAlignment = .center
         label.numberOfLines = 0
-        label.adjustsFontForContentSizeCategory = true
         label.accessibilityIdentifier = "threaded-replies-empty-label"
         contentView.addSubview(label)
 
@@ -1148,10 +1136,7 @@ private final class ThreadedReplyEmptyCell: UICollectionViewCell {
     }
 
     func configure(rootFloor: Int) {
-        label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-            for: AppTypography.commentMetadataFont(),
-            compatibleWith: traitCollection
-        )
+        label.font = AppTypography.commentMetadataFont()
         label.text = String(format: DetailListStrings.text("thread-empty"), rootFloor)
     }
 }

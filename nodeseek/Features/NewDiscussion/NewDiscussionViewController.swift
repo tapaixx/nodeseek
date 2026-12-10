@@ -123,8 +123,7 @@ final class NewDiscussionViewController: UIViewController {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
-            || traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             MarkdownEditorStyler.apply(to: bodyTextView)
         }
     }
@@ -158,8 +157,7 @@ final class NewDiscussionViewController: UIViewController {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         scrollView.addSubview(contentStack)
 
-        feeNoticeLabel.font = .preferredFont(forTextStyle: .footnote)
-        feeNoticeLabel.adjustsFontForContentSizeCategory = true
+        feeNoticeLabel.font = AppTypography.font(.footnote)
         feeNoticeLabel.textColor = .systemOrange
         feeNoticeLabel.textAlignment = .center
         feeNoticeLabel.isHidden = true
@@ -173,8 +171,7 @@ final class NewDiscussionViewController: UIViewController {
         let separatorContainer = UIView()
         separator.translatesAutoresizingMaskIntoConstraints = false
         separatorContainer.addSubview(separator)
-        statusLabel.font = .preferredFont(forTextStyle: .caption2)
-        statusLabel.adjustsFontForContentSizeCategory = true
+        statusLabel.font = AppTypography.font(.caption2)
         statusLabel.textColor = MarkdownEditorStyler.secondaryTextColor
         statusLabel.setContentHuggingPriority(.required, for: .horizontal)
         statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -192,8 +189,7 @@ final class NewDiscussionViewController: UIViewController {
 
         setupBody()
 
-        postingAccountLabel.font = .preferredFont(forTextStyle: .footnote)
-        postingAccountLabel.adjustsFontForContentSizeCategory = true
+        postingAccountLabel.font = AppTypography.font(.footnote)
         postingAccountLabel.textColor = .secondaryLabel
         postingAccountLabel.numberOfLines = 1
         postingAccountLabel.lineBreakMode = .byTruncatingTail
@@ -228,8 +224,8 @@ final class NewDiscussionViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
 
             contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 8),
@@ -260,8 +256,7 @@ final class NewDiscussionViewController: UIViewController {
     }
 
     private func setupTitle() {
-        titleTextView.font = .preferredFont(forTextStyle: .title2).withWeight(.bold)
-        titleTextView.adjustsFontForContentSizeCategory = true
+        titleTextView.font = AppTypography.font(.title2).withWeight(.bold)
         titleTextView.textColor = .label
         titleTextView.backgroundColor = .clear
         titleTextView.isScrollEnabled = false
@@ -273,14 +268,12 @@ final class NewDiscussionViewController: UIViewController {
 
         titlePlaceholder.text = "标题"
         titlePlaceholder.font = titleTextView.font
-        titlePlaceholder.adjustsFontForContentSizeCategory = true
         titlePlaceholder.textColor = MarkdownEditorStyler.secondaryTextColor
         addPlaceholder(titlePlaceholder, to: titleTextView)
     }
 
     private func setupBody() {
         bodyTextView.font = MarkdownEditorStyler.baseFont()
-        bodyTextView.adjustsFontForContentSizeCategory = true
         bodyTextView.typingAttributes = MarkdownEditorStyler.baseAttributes()
         bodyTextView.backgroundColor = .clear
         bodyTextView.isScrollEnabled = false
@@ -294,7 +287,6 @@ final class NewDiscussionViewController: UIViewController {
 
         bodyPlaceholder.text = Self.defaultBodyPlaceholder
         bodyPlaceholder.font = bodyTextView.font
-        bodyPlaceholder.adjustsFontForContentSizeCategory = true
         bodyPlaceholder.textColor = MarkdownEditorStyler.secondaryTextColor
         addPlaceholder(bodyPlaceholder, to: bodyTextView)
     }
@@ -400,8 +392,9 @@ final class NewDiscussionViewController: UIViewController {
                 MarkdownSnippetInserter.apply(.uploadingImage(id: job.id), to: text, selection: selection)
             }
         }
-        uploader.onSuccess = { [weak self] job, markdown in
+        uploader.onSuccess = { [weak self] job, url in
             self?.applyBodyEditWhenNotComposing { text, selection in
+                let markdown = "![图片](\(url.absoluteString))"
                 guard let updated = MarkdownImagePlaceholder.replacing(id: job.id, with: markdown, in: text) else { return nil }
                 return Self.edit(from: text, to: updated, keeping: selection)
             }
@@ -550,7 +543,7 @@ final class NewDiscussionViewController: UIViewController {
         case .preview:
             showPreview()
         case .dismissKeyboard:
-            view.endEditing(true)
+            hideComposerInput()
         }
     }
 
@@ -835,7 +828,7 @@ final class NewDiscussionViewController: UIViewController {
     }
 
     private func hideComposerInput() {
-        // 使尚未完成的表情加载失效，避免确认框出现后又抢回输入焦点。
+        // 使尚未完成的表情加载失效，避免收起后又抢回输入焦点。
         inputSession += 1
         // 系统弹出确认框时会把最后一套键盘面板重新显示出来（真机日志：此时没有任何第一响应者）。
         // 所以要在失焦前把面板和工具条从输入框上拆掉并刷新，再用空输入框把系统记住的那套清空。
@@ -879,12 +872,13 @@ final class NewDiscussionViewController: UIViewController {
         present(alert, animated: true)
     }
 
+    /// 板块胶囊在导航栏里，和右侧发布按钮一样保持系统默认字号，不随 App 字号放大。
     private func settingsTitle(for state: NewDiscussionViewState) -> AttributedString {
         var result = AttributedString()
         var primary = AttributeContainer()
-        primary.font = UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+        primary.font = AppTypography.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
         var secondary = AttributeContainer()
-        secondary.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        secondary.font = AppTypography.preferredFont(forTextStyle: .subheadline)
         secondary.foregroundColor = .secondaryLabel
 
         guard let category = state.category else {
@@ -932,9 +926,9 @@ extension NewDiscussionViewController: NewDiscussionViewProtocol {
         if let floor = state.editingCommentFloor {
             // 评论没有板块和阅读限制，中间只标出在编辑哪一楼。
             var title = AttributedString("编辑评论")
-            title.font = UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+            title.font = AppTypography.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
             var floorText = AttributedString("  #\(floor)")
-            floorText.font = UIFont.preferredFont(forTextStyle: .subheadline)
+            floorText.font = AppTypography.preferredFont(forTextStyle: .subheadline)
             floorText.foregroundColor = MarkdownEditorStyler.secondaryTextColor
             settingsConfiguration?.attributedTitle = title + floorText
             settingsConfiguration?.image = nil
@@ -942,7 +936,7 @@ extension NewDiscussionViewController: NewDiscussionViewProtocol {
         }
         if let fieldTitle = state.fieldTitle {
             var title = AttributedString(fieldTitle)
-            title.font = UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
+            title.font = AppTypography.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
             settingsConfiguration?.attributedTitle = title
             settingsConfiguration?.image = nil
             settingsConfiguration?.background.backgroundColor = .clear

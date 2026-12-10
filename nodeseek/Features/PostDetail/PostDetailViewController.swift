@@ -9,6 +9,7 @@ import UIKit
 
 enum PostDetailLinkDestination {
     case vote(Int)
+    case stardust(StardustReceipt)
     case currentPageAnchor(String)
     case nativePost(postID: String, page: Int, url: URL)
     case userProfile(URL)
@@ -26,9 +27,13 @@ enum PostDetailActionConfirmationContext: Equatable {
     case commentChickenLeg
     case postOppose
     case commentOppose
+    case pinComment
+    case unpinComment
 
     var title: String {
         switch self {
+        case .pinComment: return DetailListStrings.text("pin")
+        case .unpinComment: return DetailListStrings.text("unpin")
         case .postLike:
             return "点赞帖子？"
         case .commentLike:
@@ -46,6 +51,8 @@ enum PostDetailActionConfirmationContext: Equatable {
 
     var message: String {
         switch self {
+        case .pinComment: return DetailListStrings.text("pin-confirm")
+        case .unpinComment: return DetailListStrings.text("unpin-confirm")
         case .postLike, .commentLike:
             return "操作成功后会标记为已点赞。"
         case .postChickenLeg, .commentChickenLeg:
@@ -57,6 +64,8 @@ enum PostDetailActionConfirmationContext: Equatable {
 
     var confirmTitle: String {
         switch self {
+        case .pinComment: return DetailListStrings.text("pin")
+        case .unpinComment: return DetailListStrings.text("unpin")
         case .postLike, .commentLike:
             return "确认点赞"
         case .postChickenLeg, .commentChickenLeg:
@@ -78,12 +87,7 @@ typealias PasteboardStringWriter = @MainActor (String) -> Void
 enum PostDetailReplySendButtonStyle {
     static let foregroundColor = UIColor.systemBackground
     static let backgroundColor = UIColor.label
-    static let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-    static let titleAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-        var outgoing = incoming
-        outgoing.font = font
-        return outgoing
-    }
+    static var font: UIFont { AppTypography.font(basePointSize: 13, weight: .semibold) }
     static let activityIndicatorColorTransformer = UIConfigurationColorTransformer { _ in
         foregroundColor
     }
@@ -100,6 +104,9 @@ enum PostDetailLinkResolver {
             return nil
         }
 
+        if resolvedURL.scheme?.lowercased() == "nsapp", resolvedURL.host?.lowercased() == "stardust-receive" {
+            return StardustReceipt(url: resolvedURL).map(PostDetailLinkDestination.stardust)
+        }
         if resolvedURL.scheme?.lowercased() == "nsapp", resolvedURL.host?.lowercased() == "vote" {
             return NodeSeekVoteParser.voteID(in: resolvedURL).map(PostDetailLinkDestination.vote)
         }
@@ -209,6 +216,7 @@ class PostDetailViewController: UIViewController {
     var currentHeaderContent: PostDetailHeaderContent?
     var authorRiskWarningPostID: String?
     var pagination: PostDetailPagination?
+    var ownerPinnedCommentIDs: Set<String>?
     var comments: [Comment] = []
     var loadedCommentPageRanges: [Int: Range<Int>] = [:]
     var detailImageSizeCache: [URL: CGSize] = [:]
@@ -223,6 +231,7 @@ class PostDetailViewController: UIViewController {
     var pageIndicatorExpandedConstraints: [NSLayoutConstraint] = []
     var pageIndicatorCollapsedConstraints: [NSLayoutConstraint] = []
     let stickerCookieSession = NodeSeekCookieSession()
+    var replyStickerLoadTask: Task<Void, Never>?
     var replyComposerMode: CommentComposerMode = .plain
     var replyContextBarHeightConstraint: NSLayoutConstraint?
     var replyStickerPickerHeightConstraint: NSLayoutConstraint?
@@ -241,7 +250,7 @@ class PostDetailViewController: UIViewController {
             message: context.message,
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: DetailListStrings.text("cancel"), style: .cancel))
         alert.addAction(UIAlertAction(title: context.confirmTitle, style: .default) { _ in
             Task { @MainActor in
                 onConfirm()
@@ -287,6 +296,7 @@ class PostDetailViewController: UIViewController {
         return item
     }()
     var toastHideWorkItem: DispatchWorkItem?
+    var isPageJumpToastVisible = false
     lazy var toastIconWidthConstraint = toastIconView.widthAnchor.constraint(equalToConstant: 18)
     lazy var toastLabelLeadingConstraint = toastLabel.leadingAnchor.constraint(equalTo: toastIconView.trailingAnchor, constant: 8)
     let navigationAuthorTitleView = PostDetailNavigationAuthorTitleView()
@@ -295,6 +305,7 @@ class PostDetailViewController: UIViewController {
     enum DetailRow {
         case header
         case entryHint
+        case replyPagination
         case postRepliesDivider
         case authorFilterBanner
         case comment(Int)
@@ -322,9 +333,8 @@ class PostDetailViewController: UIViewController {
         button.configuration = configuration
         // 「已经到底了」是状态，用更浅的颜色；「刷新」才是操作，颜色和字重稍强。
         button.configurationUpdateHandler = { button in
-            let font = UIFont.preferredFont(forTextStyle: .footnote)
-            let actionFont = UIFontMetrics(forTextStyle: .footnote)
-                .scaledFont(for: .systemFont(ofSize: 13, weight: .medium))
+            let font = AppTypography.font(.footnote)
+            let actionFont = AppTypography.font(basePointSize: 13, weight: .medium)
             let title = NSMutableAttributedString(
                 string: DetailListStrings.text("comments-end") + " · ",
                 attributes: [.font: font, .foregroundColor: UIColor.tertiaryLabel]
@@ -344,11 +354,6 @@ class PostDetailViewController: UIViewController {
             updated?.attributedTitle = AttributedString(title)
             updated?.titleLineBreakMode = .byTruncatingTail
             button.configuration = updated
-        }
-        if #available(iOS 17.0, *) {
-            button.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (button: UIButton, _) in
-                button.setNeedsUpdateConfiguration()
-            }
         }
         button.accessibilityLabel = DetailListStrings.text("comments-end") + ", " + DetailListStrings.text("comments-refresh")
         button.isHidden = true
@@ -454,9 +459,22 @@ class PostDetailViewController: UIViewController {
 
     let replyContextBarMaximumHeight: CGFloat = 86
 
+    var restoreReplyFocusAfterPreview = false
+    var replyMeasurementSize = CGSize.zero
+    lazy var replyTextHeight = replyTextView.heightAnchor.constraint(equalToConstant: 64)
+
+    let replyPreviewButton: UIButton = {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "eye"), for: .normal)
+        button.tintColor = .label
+        button.accessibilityIdentifier = "post-detail-reply-preview-button"
+        button.accessibilityLabel = DetailListStrings.text("reply-preview")
+        return button
+    }()
+
     let replyTextView: UITextView = {
         let textView = UITextView()
-        textView.font = .preferredFont(forTextStyle: .body)
+        textView.font = AppTypography.font(.body)
         textView.backgroundColor = .secondarySystemBackground
         textView.layer.cornerRadius = 12
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
@@ -500,7 +518,7 @@ class PostDetailViewController: UIViewController {
         configuration.baseForegroundColor = PostDetailReplySendButtonStyle.foregroundColor
         configuration.background.backgroundColor = PostDetailReplySendButtonStyle.backgroundColor
         configuration.background.cornerRadius = 8
-        configuration.titleTextAttributesTransformer = PostDetailReplySendButtonStyle.titleAttributesTransformer
+        configuration.setTitleFont(PostDetailReplySendButtonStyle.font)
         configuration.activityIndicatorColorTransformer = PostDetailReplySendButtonStyle.activityIndicatorColorTransformer
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
         button.configuration = configuration
@@ -546,11 +564,7 @@ class PostDetailViewController: UIViewController {
         configuration.imagePadding = 4
         configuration.imageColorTransformer = UIConfigurationColorTransformer { _ in .secondaryLabel }
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.monospacedDigitFont(basePointSize: 13, weight: .semibold))
         button.configuration = configuration
         if #unavailable(iOS 26.0) {
             button.layer.shadowColor = UIColor.black.cgColor
@@ -590,7 +604,7 @@ class PostDetailViewController: UIViewController {
 
     let toastLabel: UILabel = {
         let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .footnote)
+        label.font = AppTypography.font(.footnote)
         label.textColor = .systemBackground
         label.backgroundColor = .clear
         label.textAlignment = .natural
@@ -658,13 +672,21 @@ class PostDetailViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         syncPostContextToAssistant()
+        if restoreReplyFocusAfterPreview {
+            restoreReplyFocusAfterPreview = false
+            if !replyEditorContainer.isHidden { replyTextView.becomeFirstResponder() }
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelPendingReplyStickers()
         loginCheckTask?.cancel()
         loginCheckTask = nil
-        clearPostContextFromAssistant()
+        // 仅在真正退出帖子页时清理上下文，弹出 AI 面板、预览图片或打开菜单时保留当前帖子上下文。
+        if isMovingFromParent || isBeingDismissed {
+            clearPostContextFromAssistant()
+        }
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -674,6 +696,11 @@ class PostDetailViewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        let measurement = CGSize(width: replyTextView.bounds.width, height: replyTextView.font?.lineHeight ?? 0)
+        if !replyEditorContainer.isHidden, measurement != replyMeasurementSize {
+            replyMeasurementSize = measurement
+            updateReplyEditorSize()
+        }
         collectionList.updateAppearance()
         updateTableContentInsets()
     }
@@ -801,6 +828,10 @@ class PostDetailViewController: UIViewController {
         replyContextScrollTopConstraint.priority = UILayoutPriority(999)
         replyContextScrollBottomConstraint.priority = UILayoutPriority(999)
         self.replyContextBarHeightConstraint = replyContextBarHeightConstraint
+        // 空间不足时先压缩正文，极矮布局再压缩表情面板和引用栏。
+        replyTextHeight.priority = .defaultHigh
+        replyStickerPickerHeightConstraint.priority = UILayoutPriority(990)
+        replyContextBarHeightConstraint.priority = UILayoutPriority(991)
         self.replyStickerPickerHeightConstraint = replyStickerPickerHeightConstraint
         NSLayoutConstraint.activate([
             // 左右贴安全区：iPhone Duo 外屏导航栏竖排在侧边，横屏刘海同理，正文不能钻到下面。
@@ -847,7 +878,7 @@ class PostDetailViewController: UIViewController {
             replyEditorContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             replyEditorContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             replyEditorBottomConstraint,
-            replyEditorContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            replyEditorContainer.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor),
 
             replyContextBar.leadingAnchor.constraint(equalTo: replyEditorContainer.leadingAnchor, constant: 12),
             replyContextBar.trailingAnchor.constraint(equalTo: replyEditorContainer.trailingAnchor, constant: -12),
@@ -868,7 +899,10 @@ class PostDetailViewController: UIViewController {
             replyTextView.leadingAnchor.constraint(equalTo: replyEditorContainer.leadingAnchor, constant: 12),
             replyTextView.topAnchor.constraint(equalTo: replyToolbarView.bottomAnchor, constant: 8),
             replyTextView.trailingAnchor.constraint(equalTo: replyEditorContainer.trailingAnchor, constant: -12),
-            replyTextView.heightAnchor.constraint(greaterThanOrEqualToConstant: 88),
+            replyTextHeight,
+            replyTextView.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            replyPreviewButton.widthAnchor.constraint(equalToConstant: 44),
+            replyPreviewButton.heightAnchor.constraint(equalTo: replyToolbarView.heightAnchor),
 
             replyToolbarView.leadingAnchor.constraint(equalTo: replyEditorContainer.leadingAnchor, constant: 12),
             replyToolbarView.trailingAnchor.constraint(equalTo: replyEditorContainer.trailingAnchor, constant: -12),
@@ -915,6 +949,12 @@ class PostDetailViewController: UIViewController {
             name: PostSignatureDisplaySettings.didChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(replyPaginationDisplayDidChange(_:)),
+            name: ReplyPaginationDisplaySettings.didChangeNotification,
+            object: nil
+        )
 
         reloadTableData()
         updateReplyButtonVisibility()
@@ -936,12 +976,18 @@ class PostDetailViewController: UIViewController {
         invalidateRenderedContentAndReload()
     }
 
+    @objc
+    func replyPaginationDisplayDidChange(_ notification: Notification) {
+        reloadTableData()
+    }
+
     private func invalidateRenderedContentAndReload() {
         collectionList.invalidate()
     }
 
     func configureReplyEditor() {
         configureReplyBar()
+        replyTextView.delegate = self
         replyEditorBackdrop.addTarget(self, action: #selector(dismissReplyEditor), for: .touchUpInside)
         view.addSubview(replyEditorBackdrop)
         inlineReplySendButton.addTarget(self, action: #selector(sendReplyTapped), for: .touchUpInside)
@@ -956,6 +1002,8 @@ class PostDetailViewController: UIViewController {
         replyToolbarView.addArrangedSubview(replyImageUploadButton)
         replyToolbarView.addArrangedSubview(replyStickerButton)
         replyToolbarView.addArrangedSubview(replyToolbarSpacer)
+        replyPreviewButton.addTarget(self, action: #selector(previewReply), for: .touchUpInside)
+        replyToolbarView.addArrangedSubview(replyPreviewButton)
         replyToolbarView.addArrangedSubview(inlineReplySendButton)
         replyEditorContainer.addSubview(replyContextBar)
         replyEditorContainer.addSubview(replyToolbarView)

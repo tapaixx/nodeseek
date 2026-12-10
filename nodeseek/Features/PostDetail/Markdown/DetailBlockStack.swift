@@ -3,14 +3,19 @@ import UIKit
 /// 原型与列表共用同一套内容块视图。排版任务只持有快照，媒体和选区属于当前视图。
 final class DetailBlockStack: UIStackView {
     var renderer = DetailFloorRenderer()
-    var scalesPreviewText = false
     var appearance: DetailTextAppearance?
+    private var sectionAppearance: DetailTextAppearance? {
+        guard let appearance, window != nil else { return appearance }
+        return .init(width: appearance.width, pointSize: appearance.pointSize, scale: appearance.scale,
+                     dark: traitCollection.userInterfaceStyle == .dark, compactWidth: appearance.compactWidth)
+    }
     var voteService: NodeSeekVoteServing?
     var onLink: ((URL) -> Void)?
     var onSignatureLinks: (([DetailLinkCandidate]) -> Void)?
     /// 签名设置：文字里的链接按此放大点击区，重叠时由 onSignatureLinks 让用户选择。
     var linkTargetSize: CGSize?
     var onPhotos: (([URL], Int) -> Void)?
+    var makeImageView: ((URL, String, CGFloat) -> UIView)?
     var onStickerSizeChange: (() -> Void)?
     var onSizeChange: (() -> Void)?
     /// 图片尺寸由页面统一缓存：已知尺寸按最终高度占位，加载后回写。
@@ -20,6 +25,11 @@ final class DetailBlockStack: UIStackView {
     var savedTab: ((Int) -> Int)?
     var onTabSelected: ((Int, Int) -> Void)?
     private var nextTabOrdinal = 0
+    final class DisclosureState {
+        var expandedLines: Set<Int> = []
+        var selectedTabs: [Int: Int] = [:]
+    }
+    var disclosureState = DisclosureState()
     weak var viewport: UIView?
 
     /// 清空正文以便重新装入；标签组序号随之从头计数，复用后能对上之前的选中栏。
@@ -52,15 +62,15 @@ final class DetailBlockStack: UIStackView {
                     text.onLinkCandidates = { [weak self] in self?.onSignatureLinks?($0) }
                 }
                 stack.addArrangedSubview(text.accessibleContainer())
-            case .quote(let children):
-                append(children, to: quote(in: stack), width: DetailQuoteLayout.contentWidth(width))
-            case .tabs(let sections, let firstPage):
+            case .quote(let children, let callout):
+                append(children, to: quote(in: stack, callout: callout), width: DetailQuoteLayout.contentWidth(width))
+            case let .tabs(line, sections, firstPage):
                 let rendered = RenderedMagicTabsBlock(id: "", sections: sections.map { .init(title: $0.title, blocks: Self.galleryBlocks($0.blocks)) })
-                tabs(sections.map(\.title), in: stack, width: width, gallery: { try await DetailMagicTabGallery.images(in: rendered, host: $0) }, initial: { page in
+                tabs(sections.map(\.title), in: stack, width: width, sourceLine: line, gallery: { try await DetailMagicTabGallery.images(in: rendered, host: $0) }, initial: { page in
                     self.append(firstPage, to: page, width: width)
                 }) { [weak self] index, page, ready in
-                    guard let self, let appearance = self.appearance else { return }
-                    page.layoutTask = self.renderer.startTab(sections[index], appearance: appearance, width: width) { [weak self, weak page] blocks in
+                    guard let self, let appearance = self.sectionAppearance else { return }
+                    page.layoutTask = self.renderer.startSection(sections[index].blocks, appearance: appearance, width: width) { [weak self, weak page] blocks in
                         guard !Task.isCancelled, let self, let page else { return }
                         self.append(blocks, to: page, width: width)
                         ready()
@@ -69,7 +79,15 @@ final class DetailBlockStack: UIStackView {
                 }
             case .widget(let block):
                 switch block {
-                case let .image(alt, url): appendLegacy([.image(.init(url: url, altText: alt))], to: stack, width: width)
+                case let .details(line, title, blocks):
+                    disclosure(line: line, title: title, blocks: blocks, in: stack, width: width)
+                case let .image(alt, url):
+                    if let makeImageView {
+                        stack.addArrangedSubview(makeImageView(url, alt, width))
+                    } else {
+                        appendLegacy([.image(.init(url: url, altText: alt))], to: stack, width: width)
+                    }
+                case .stardust(let receipt): appendLegacy([.stardust(receipt)], to: stack, width: width)
                 case .vote(let id): appendLegacy([.vote(id)], to: stack, width: width)
                 case .terminal(let ansi): appendLegacy([.terminal(.init(ansi: ansi))], to: stack, width: width)
                 case .code(_, let text): appendLegacy([.codeBlock(.init(text: text))], to: stack, width: width)
@@ -92,6 +110,80 @@ final class DetailBlockStack: UIStackView {
                 }
             }
         }
+    }
+
+    // 展开内容异步排版时，外层需要沿用此楼上次实测的高度。已收起或移除的正文不再参与。
+    private let pendingDisclosures = NSHashTable<DisclosureBody>.weakObjects()
+    var isLayingOutDisclosures: Bool {
+        pendingDisclosures.allObjects.contains { $0.isDescendant(of: self) }
+    }
+
+    private final class DisclosureBody: UIStackView {
+        var layoutTask: Task<Void, Never>?
+        deinit { layoutTask?.cancel() }
+    }
+
+    private func disclosure(line: Int, title: String, blocks: [DetailDocument.Block], in parent: UIStackView, width: CGFloat) {
+        let group = UIStackView()
+        group.axis = .vertical
+        group.backgroundColor = UIColor(named: "DisclosureBackground")
+        group.layer.cornerRadius = 16
+        group.clipsToBounds = true
+        let button = UIButton(type: .system)
+        button.accessibilityIdentifier = "detail-disclosure-\(line)"
+        button.contentHorizontalAlignment = .leading
+        let label = title.isEmpty ? DetailListStrings.text("details-title") : title
+        let font = AppTypography.font(exactPointSize: appearance?.pointSize ?? AppTypography.commentBodyFont().pointSize, weight: .semibold)
+        // 网页左右各留 2em；窄屏和嵌套折叠区按实际宽度收窄留白。
+        let horizontalInset = min(2 * font.pointSize, floor(width / 16))
+        let bodyWidth = max(1, width - 2 * horizontalInset)
+        var config = UIButton.Configuration.plain()
+        config.attributedTitle = AttributedString(label, attributes: AttributeContainer([.font: font]))
+        config.titleLineBreakMode = .byWordWrapping
+        config.baseForegroundColor = .label
+        config.contentInsets = .init(top: font.pointSize, leading: horizontalInset, bottom: font.pointSize, trailing: horizontalInset)
+        config.imagePadding = 8
+        button.configuration = config
+        group.addArrangedSubview(button)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+        parent.addArrangedSubview(group)
+
+        let spacing = parent.spacing
+        let display: (Bool) -> Void = { [weak self, weak button, weak group] expanded in
+            guard let self, let button, let group else { return }
+            button.configuration?.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.forward",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: font.pointSize * 0.75, weight: .semibold))
+            button.accessibilityValue = DetailListStrings.text(expanded ? "details-expanded" : "details-collapsed")
+            if let body = group.arrangedSubviews.last as? DisclosureBody { body.removeFromSuperview() }
+            guard expanded, let appearance = self.sectionAppearance else { return }
+            let body = DisclosureBody()
+            body.axis = .vertical
+            body.spacing = spacing
+            body.isLayoutMarginsRelativeArrangement = true
+            body.insetsLayoutMarginsFromSafeArea = false
+            body.directionalLayoutMargins = .init(top: 0, leading: horizontalInset, bottom: font.pointSize, trailing: horizontalInset)
+            let separator = UIView()
+            separator.backgroundColor = UIColor(named: "DisclosureSeparator")
+            self.attach(separator, to: body, height: 1)
+            body.setCustomSpacing(font.pointSize, after: separator)
+            group.addArrangedSubview(body)
+            self.pendingDisclosures.add(body)
+            body.layoutTask = self.renderer.startSection(blocks, appearance: appearance, width: bodyWidth) { [weak self, weak body] children in
+                guard let self, let body, body.superview != nil else { return }
+                self.pendingDisclosures.remove(body)
+                self.append(children, to: body, width: bodyWidth)
+                self.onSizeChange?()
+                self.refreshPlayback()
+            }
+        }
+        display(disclosureState.expandedLines.contains(line))
+        button.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let expanded = self.disclosureState.expandedLines.insert(line).inserted
+            if !expanded { self.disclosureState.expandedLines.remove(line) }
+            display(expanded)
+            self.onSizeChange?()
+        }, for: .touchUpInside)
     }
 
     private static func table(_ rows: [[DetailDocument.TableCell]]) -> RenderedTableBlock {
@@ -118,7 +210,7 @@ final class DetailBlockStack: UIStackView {
         })
     }
 
-    private func quote(in parent: UIStackView) -> UIStackView {
+    private func quote(in parent: UIStackView, callout: DetailDocument.Callout? = nil) -> UIStackView {
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = DetailQuoteLayout.blockSpacing
@@ -139,6 +231,34 @@ final class DetailBlockStack: UIStackView {
             border.widthAnchor.constraint(equalToConstant: DetailQuoteLayout.borderWidth)
         ])
         stack.backgroundColor = .secondarySystemBackground
+        if let callout {
+            let style: (color: UIColor, symbol: String)
+            switch callout.kind {
+            case .note: style = (.systemBlue, "info.circle")
+            case .tip: style = (.systemGreen, "lightbulb")
+            case .important: style = (.systemPurple, "exclamationmark.bubble")
+            case .warning: style = (.systemOrange, "exclamationmark.triangle")
+            case .caution: style = (.systemRed, "exclamationmark.octagon")
+            }
+            border.backgroundColor = style.color
+            stack.backgroundColor = style.color.withAlphaComponent(0.08)
+            stack.layer.cornerRadius = 0
+            let title = UILabel()
+            title.font = AppTypography.font(exactPointSize: appearance?.pointSize ?? AppTypography.commentBodyFont().pointSize, weight: .semibold)
+            title.textColor = style.color
+            title.numberOfLines = 0
+            title.text = callout.title.isEmpty ? DetailListStrings.text("callout-\(callout.kind.rawValue)") : callout.title
+            title.accessibilityTraits.insert(.header)
+            let icon = UIImageView(image: UIImage(systemName: style.symbol, withConfiguration: UIImage.SymbolConfiguration(font: title.font)))
+            icon.tintColor = style.color
+            icon.isAccessibilityElement = false
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let header = UIStackView(arrangedSubviews: [icon, title])
+            header.alignment = .firstBaseline
+            header.spacing = 6
+            stack.addArrangedSubview(header)
+        }
         parent.addArrangedSubview(stack)
         return stack
     }
@@ -205,7 +325,7 @@ final class DetailBlockStack: UIStackView {
             for (offset, button) in buttons.enumerated() {
                 let selected = offset == index
                 button.setAttributedTitle(NSAttributedString(string: button.accessibilityLabel ?? "", attributes: [
-                    .font: UIFont.systemFont(ofSize: 15, weight: selected ? .semibold : .regular),
+                    .font: AppTypography.font(basePointSize: 15, weight: selected ? .semibold : .regular),
                     .foregroundColor: selected ? UIColor.label : UIColor.secondaryLabel,
                     .underlineStyle: selected ? NSUnderlineStyle.single.rawValue : 0
                 ]), for: .normal)
@@ -216,12 +336,12 @@ final class DetailBlockStack: UIStackView {
 
     /// 标签页内容区高度以第一栏为准，较长的栏在区内滚动，切换时楼层高度不变；
     /// 新栏排好后才替换旧栏，避免切换瞬间出现空白。只保留当前栏，未选中的栏不占用正文位图。
-    private func tabs(_ titles: [String], in parent: UIStackView, width: CGFloat,
+    private func tabs(_ titles: [String], in parent: UIStackView, width: CGFloat, sourceLine: Int? = nil,
                       gallery: ((UIView) async throws -> [DetailMagicTabGallery.Image])? = nil, initial: ((TabPage) -> Void)? = nil,
                       show: @escaping (Int, TabPage, @escaping () -> Void) -> Void) {
         guard !titles.isEmpty else { return }
         let ordinal = nextTabOrdinal
-        nextTabOrdinal += 1
+        if sourceLine == nil { nextTabOrdinal += 1 }
         let strip = TabStrip(titles: titles)
         let viewport = UIScrollView()
         viewport.accessibilityIdentifier = "detail-magic-tab-content"
@@ -283,7 +403,8 @@ final class DetailBlockStack: UIStackView {
         strip.onSelect = { [weak self, weak strip] index in
             guard let strip, titles.indices.contains(index), index != strip.selectedIndex else { return }
             strip.select(index)
-            self?.onTabSelected?(ordinal, index)
+            if let sourceLine { self?.disclosureState.selectedTabs[sourceLine] = index }
+            else { self?.onTabSelected?(ordinal, index) }
             pending?.layoutTask?.cancel()
             let page = makePage(index)
             pending = page
@@ -297,7 +418,8 @@ final class DetailBlockStack: UIStackView {
         let first = makePage(0)
         install(first, index: 0)
         if let initial { initial(first) } else { show(0, first) {} }
-        if let saved = savedTab?(ordinal), saved != 0, titles.indices.contains(saved) {
+        let saved = sourceLine.map { disclosureState.selectedTabs[$0] ?? 0 } ?? savedTab?(ordinal) ?? 0
+        if saved != 0, titles.indices.contains(saved) {
             strip.onSelect?(saved)
         }
     }
@@ -358,11 +480,11 @@ final class DetailBlockStack: UIStackView {
             switch block {
             case let .image(alt, url): return [.image(.init(url: url, altText: alt))]
             case .terminal(let ansi): return [.terminal(.init(ansi: ansi))]
-            case .quote(let children): return [.quote(.init(children: galleryBlocks(children)))]
+            case .quote(let children), .callout(_, let children), .details(_, _, let children): return [.quote(.init(children: galleryBlocks(children)))]
             case .list(_, let items): return items.flatMap(galleryBlocks)
             case .table(let rows): return [.table(table(rows))]
-            case .tabs(let tabs): return [.tabs(.init(id: "", sections: tabs.map { .init(title: $0.title, blocks: galleryBlocks($0.blocks)) }))]
-            case .paragraph, .heading, .code, .vote, .divider, .brokenImage: return []
+            case .tabs(_, let tabs): return [.tabs(.init(id: "", sections: tabs.map { .init(title: $0.title, blocks: galleryBlocks($0.blocks)) }))]
+            case .paragraph, .heading, .code, .stardust, .vote, .divider, .brokenImage: return []
             }
         }
     }
@@ -380,24 +502,13 @@ final class DetailBlockStack: UIStackView {
         let hasSource = source.visibleMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         let label = UILabel()
         label.text = DetailListStrings.text(hasSource ? "debug-markdown-unsupported" : "debug-markdown-unavailable")
-        label.font = .preferredFont(forTextStyle: .caption1)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = AppTypography.font(.caption1)
         label.textColor = .systemRed
         label.numberOfLines = 0
         label.accessibilityIdentifier = "detail-markdown-fallback"
         addArrangedSubview(label)
     }
     #endif
-
-    private func previewText(_ text: NSAttributedString) -> NSAttributedString {
-        let scaled = NSMutableAttributedString(attributedString: text)
-        let metrics = UIFontMetrics(forTextStyle: .body)
-        text.enumerateAttribute(.font, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            let font = value as? UIFont ?? AppTypography.commentBodyFont()
-            scaled.addAttribute(.font, value: metrics.scaledFont(for: font, compatibleWith: traitCollection), range: range)
-        }
-        return scaled
-    }
 
     func appendLegacy(_ blocks: [RenderedContentBlock], to stack: UIStackView, width: CGFloat) {
         let size = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
@@ -410,7 +521,7 @@ final class DetailBlockStack: UIStackView {
             switch block {
             case .text(let text):
                 let rich = DetailRichTextView(frame: CGRect(origin: .zero, size: CGSize(width: width, height: 1)))
-                rich.configure(scalesPreviewText ? previewText(text) : text, onImageTapped: photos, onLinkTapped: open, onSignatureLinkCandidatesTapped: onSignatureLinks, onLayoutInvalidated: { [weak self, weak rich] in rich?.invalidateIntrinsicContentSize(); self?.onSizeChange?() })
+                rich.configure(text, onImageTapped: photos, onLinkTapped: open, onSignatureLinkCandidatesTapped: onSignatureLinks, onLayoutInvalidated: { [weak self, weak rich] in rich?.invalidateIntrinsicContentSize(); self?.onSizeChange?() })
                 stack.addArrangedSubview(rich)
             case .quote(let children): appendLegacy(children.children, to: quote(in: stack), width: DetailQuoteLayout.contentWidth(width))
             case .tabs(let content):
@@ -423,6 +534,8 @@ final class DetailBlockStack: UIStackView {
                        height: DetailTableLayout.measure(table: table, constrainedSize: size).height)
             case .codeBlock(let code):
                 attach(DetailCodeBlockView(codeBlock: code), to: stack, height: DetailCodeBlockLayout.measure(codeBlock: code, constrainedSize: size).height)
+            case .stardust(let receipt):
+                stack.addArrangedSubview(DetailStardustView(receipt: receipt, open: open))
             case .vote(let id):
                 weak var height: NSLayoutConstraint?
                 let view = DetailVoteView(id: id, service: voteService) { [weak self] value in height?.constant = value; self?.onSizeChange?() }

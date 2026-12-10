@@ -250,6 +250,8 @@ struct PostListViewControllerTests {
 
         NotificationCenter.default.post(name: .nodeSeekNotificationReadStateDidChange, object: nil)
         #expect(presenter.didReceiveNotificationReadStateChangeCount == 1)
+        NotificationCenter.default.post(name: .nodeSeekRemoteNotificationDidArrive, object: nil)
+        #expect(presenter.didReceiveNotificationReadStateChangeCount == 2)
 
         let unreadCount = NodeSeekNotificationUnreadCount(message: 0, atMe: 2, reply: 1, all: 3)
         NodeSeekNotificationUnreadCountEvent.post(unreadCount)
@@ -260,7 +262,7 @@ struct PostListViewControllerTests {
         #expect(menuButton.accessibilityValue == nil)
     }
 
-    @Test func topSearchEntryDefaultsHiddenAndCanRouteToSearchWhenEnabled() throws {
+    @Test func topSearchEntryIsVisibleByDefaultAndRoutesToSearch() throws {
         let presenter = SpyPostListPresenter()
         let settings = makePostListSearchEntrySettings()
         let viewController = makePostListViewController(
@@ -275,11 +277,6 @@ struct PostListViewControllerTests {
         let searchButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-top-search-button"))
         let gradientView = try #require(viewController.view.firstView(accessibilityIdentifier: "post-list-top-search-gradient"))
         let tabScrollView = try #require(viewController.view.firstView(accessibilityIdentifier: "post-list-tab-scroll-view"))
-        #expect(searchButton.isHidden == true)
-        #expect(gradientView.isHidden == true)
-
-        settings.setShowsTopSearchEntry(true)
-        viewController.view.layoutIfNeeded()
 
         #expect(searchButton.isHidden == false)
         #expect(searchButton.bounds.width == 40)
@@ -315,8 +312,6 @@ struct PostListViewControllerTests {
         let searchButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-top-search-button"))
         let gradientView = try #require(viewController.view.firstView(accessibilityIdentifier: "post-list-top-search-gradient"))
 
-        #expect(searchButton.isHidden == true)
-        settings.setShowsTopSearchEntry(true)
         #expect(searchButton.isHidden == false)
         #expect(gradientView.isHidden == false)
 
@@ -504,6 +499,54 @@ struct PostListViewControllerTests {
             capturedTriggers.values.contains(.postListAppear)
         }
         #expect(capturedContexts.values.contains { $0 === viewController })
+    }
+
+    @Test func rapidCategoryTapsFinishOnLastSelectedPage() async throws {
+        let list = makePostListViewController(presenter: SpyPostListPresenter())
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UINavigationController(rootViewController: list)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let categories: [PostListCategoryItem] = [.all, .daily, .tech]
+        list.renderCategories(categories, selected: .all)
+        window.layoutIfNeeded()
+        let buttons = try categories.map { try #require(list.view.firstButton(title: $0.title)) }
+        let pages = list.pageContainerViewController
+        for index in [1, 0, 1, 2, 0, 2, 1, 0] {
+            buttons[index].sendActions(for: .touchUpInside)
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try await waitUntil(timeoutNanoseconds: 2_000_000_000) { !pages.isTransitioning }
+        #expect(!pages.isTransitioning)
+        #expect(pages.viewControllers?.first === pages.hostViewControllers[.all])
+        #expect(list.selectedCategory == .all)
+        #expect(pages.pagingScrollView?.panGestureRecognizer.isEnabled == true)
+    }
+
+    @Test(arguments: [true, false])
+    func tapDuringSwipeResolvesAgainstVisiblePage(completed: Bool) async throws {
+        let list = makePostListViewController(presenter: SpyPostListPresenter())
+        list.loadViewIfNeeded()
+        list.renderCategories([.all, .daily], selected: .all)
+        let pages = list.pageContainerViewController
+        let previous = try #require(pages.viewControllers)
+        let daily = try #require(pages.hostViewControllers[.daily])
+        pages.pageViewController(pages, willTransitionTo: [daily])
+        let button = try #require(list.view.firstButton(title: daily.category.title))
+        button.sendActions(for: .touchUpInside)
+        #expect(pages.viewControllers?.first === previous.first)
+        if completed {
+            // 模拟 UIKit 完成手势时先更新可见页，再通知代理。
+            pages.setViewControllers([daily], direction: .forward, animated: false)
+        }
+        pages.pageViewController(pages, didFinishAnimating: true, previousViewControllers: previous, transitionCompleted: completed)
+        try await waitUntil(timeoutNanoseconds: 2_000_000_000) { !pages.isTransitioning }
+        #expect(!pages.isTransitioning)
+        #expect(pages.viewControllers?.first === daily)
+        #expect(pages.currentCategory == .daily)
+        #expect(list.selectedCategory == .daily)
     }
 
     @Test func categoryPreferenceFallbackRemovesHiddenTabAndSelectsAllPage() throws {

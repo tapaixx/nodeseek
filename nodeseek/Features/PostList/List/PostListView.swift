@@ -38,6 +38,9 @@ final class PostListView: UIView {
         }
     }
 
+    let showsCategory: Bool
+    private let compactsViewCount: Bool
+
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let refreshControl = UIRefreshControl()
     private var displayMode: DisplayMode = .content
@@ -65,37 +68,41 @@ final class PostListView: UIView {
     private let errorTitleLabel: UILabel = {
         let label = UILabel()
         label.text = NSLocalizedString("加载失败", tableName: "Search", comment: "")
-        label.font = .preferredFont(forTextStyle: .headline)
         label.textColor = .label
         label.textAlignment = .center
-        label.adjustsFontForContentSizeCategory = true
         return label
     }()
 
     private let errorMessageLabel: UILabel = {
         let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .subheadline)
         label.textColor = .secondaryLabel
         label.textAlignment = .center
         label.numberOfLines = 0
-        label.adjustsFontForContentSizeCategory = true
         return label
     }()
 
     private lazy var retryButton: UIButton = {
-        var configuration = UIButton.Configuration.filled()
-        configuration.title = NSLocalizedString("重试", tableName: "Search", comment: "")
-        configuration.cornerStyle = .capsule
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 18)
         let button = UIButton(type: .system)
-        button.configuration = configuration
         button.accessibilityIdentifier = "post-list-first-page-retry-button"
         button.addTarget(self, action: #selector(retryFirstPageTapped), for: .touchUpInside)
         return button
     }()
 
+    private lazy var webButton: UIButton = {
+        var config = UIButton.Configuration.filled()
+        config.title = NSLocalizedString("challenge.action", tableName: "PostList", comment: "")
+        config.cornerStyle = .capsule
+        config.buttonSize = .large
+        config.setTitleFont(AppTypography.font(.body))
+        let button = UIButton(configuration: config)
+        button.addAction(UIAction { [weak self] _ in self?.webAction?() }, for: .touchUpInside)
+        button.accessibilityIdentifier = "post-list-first-page-web-button"
+        return button
+    }()
+
+    private var webAction: (() -> Void)?
     private lazy var errorStackView: UIStackView = {
-        let stack = UIStackView(arrangedSubviews: [errorTitleLabel, errorMessageLabel, retryButton])
+        let stack = UIStackView(arrangedSubviews: [errorTitleLabel, errorMessageLabel, webButton, retryButton])
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 10
@@ -115,7 +122,9 @@ final class PostListView: UIView {
         return container
     }()
 
-    override init(frame: CGRect) {
+    init(frame: CGRect = .zero, showsCategory: Bool = false, compactsViewCount: Bool = false) {
+        self.showsCategory = showsCategory
+        self.compactsViewCount = compactsViewCount
         super.init(frame: frame)
         setupUI()
     }
@@ -175,7 +184,10 @@ final class PostListView: UIView {
         items[index] = PostListItem(post: existing.post, isVisited: isVisited)
         let indexPath = IndexPath(row: index, section: 0)
         if let cell = tableView.cellForRow(at: indexPath) as? PostSummaryCell {
-            cell.configure(with: items[index], layout: layout(for: items[index]), searchHighlightTerms: searchHighlightTerms)
+            cell.configure(
+                with: items[index], layout: layout(for: items[index]), searchHighlightTerms: searchHighlightTerms,
+                showsCategory: showsCategory, compactsViewCount: compactsViewCount
+            )
         }
     }
 
@@ -195,8 +207,8 @@ final class PostListView: UIView {
         reloadTable()
     }
 
-    func showFirstPageError(message: String) {
-        showFirstPageMessage(message, isError: true)
+    func showFirstPageError(message: String, webAction: (() -> Void)? = nil) {
+        showFirstPageMessage(message, isError: true, webAction: webAction)
     }
 
     /// 没有内容时的说明文字（如搜索词太短），不是加载失败，不显示标题和重试按钮。
@@ -204,13 +216,21 @@ final class PostListView: UIView {
         showFirstPageMessage(message, isError: false)
     }
 
-    private func showFirstPageMessage(_ message: String, isError: Bool) {
+    private func showFirstPageMessage(_ message: String, isError: Bool, webAction: (() -> Void)? = nil) {
         displayMode = .firstPageError
         items = []
         lastBatchFetchRequestedItemCount = nil
         hideLoadingMore()
         hideRefreshing()
         errorTitleLabel.isHidden = !isError
+        self.webAction = webAction
+        webButton.isHidden = webAction == nil
+        var retryConfiguration: UIButton.Configuration = webAction == nil ? .filled() : .plain()
+        retryConfiguration.title = NSLocalizedString("重试", tableName: "Search", comment: "")
+        retryConfiguration.cornerStyle = .capsule
+        retryConfiguration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 18)
+        retryConfiguration.setTitleFont(AppTypography.font(.body))
+        retryButton.configuration = retryConfiguration
         retryButton.isHidden = !isError
         errorMessageLabel.text = message
         errorStackView.isHidden = false
@@ -283,8 +303,16 @@ final class PostListView: UIView {
         }
     }
 
+    private func updateErrorTextSize() {
+        errorTitleLabel.font = AppTypography.font(.headline)
+        errorMessageLabel.font = AppTypography.font(.subheadline)
+        webButton.setNeedsUpdateConfiguration()
+        retryButton.setNeedsUpdateConfiguration()
+    }
+
     private func setupUI() {
         PostSummaryText.prewarmSymbolImages()
+        updateErrorTextSize()
         tableView.dataSource = self
         tableView.delegate = self
         tableView.register(PostSummaryCell.self, forCellReuseIdentifier: PostSummaryCell.reuseIdentifier)
@@ -353,6 +381,7 @@ final class PostListView: UIView {
             }
             return
         }
+        updateErrorTextSize()
         guard displayMode == .content else { return }
         // 字号变了缓存键会变，先预热再刷新。
         PostSummaryText.prewarmSymbolImages()
@@ -409,7 +438,7 @@ final class PostListView: UIView {
         return .current(
             width: width,
             traitCollection: tableView.traitCollection,
-            searchHighlightTerms: searchHighlightTerms
+            searchHighlightTerms: searchHighlightTerms, showsCategory: showsCategory, compactsViewCount: compactsViewCount
         )
     }
 
@@ -483,7 +512,10 @@ extension PostListView: UITableViewDataSource {
             let item = items[indexPath.row]
             if let cell = cell as? PostSummaryCell {
                 cell.onOpenAuthorPreview = onOpenAuthorPreview
-                cell.configure(with: item, layout: layout(for: item), searchHighlightTerms: searchHighlightTerms)
+                cell.configure(
+                    with: item, layout: layout(for: item), searchHighlightTerms: searchHighlightTerms,
+                    showsCategory: showsCategory, compactsViewCount: compactsViewCount
+                )
             }
             return cell
         case .skeleton, .firstPageError:

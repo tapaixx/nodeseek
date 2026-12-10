@@ -14,7 +14,6 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         lazy var minimumWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
 
         func prepare() {
-            titleLabel?.adjustsFontForContentSizeCategory = true
             setContentHuggingPriority(.required, for: .horizontal)
             setContentCompressionResistancePriority(.required, for: .horizontal)
             NSLayoutConstraint.activate([
@@ -36,11 +35,12 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     /// 作者标签放不下时折到下一行。
     private let overflowRows = UIStackView()
     private var badgeLabels: [AuthorBadgeLabel] = []
-    private let hotBadge = UIImageView()
+    private let floorBadge = UIImageView()
     private let riskWarning = DetailRiskWarningView()
     private var topInset: NSLayoutConstraint!
     private var headerHeight: NSLayoutConstraint!
     private var bottomInset: CGFloat = 0
+    private var authorName = ""
     private var authorURL: URL?
     private var openAuthor: ((URL) -> Void)?
     private var openThread: (() -> Void)?
@@ -75,7 +75,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     private(set) var contentInstalled = false
     private var signatureLoading = false
     /// 正文和签名都已装入，楼层高度不会再因异步内容变化。
-    var isSettled: Bool { contentInstalled && !signatureLoading }
+    var isSettled: Bool { contentInstalled && !signatureLoading && !body.isLayingOutDisclosures }
     private(set) var copyText: String?
     var onNative: (([DetailLayoutBlock]) -> Void)?
     private var signatureStack: DetailBlockStack?
@@ -107,16 +107,16 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
             stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -inset),
             topInset
         ])
-        heading.font = .preferredFont(forTextStyle: .headline)
-        metadata.font = .preferredFont(forTextStyle: .subheadline)
+        heading.font = AppTypography.font(.headline)
+        metadata.font = AppTypography.font(.subheadline)
         metadata.textColor = .secondaryLabel
         for label in [heading, metadata, floorNumber, timestamp] {
             label.numberOfLines = 0
-            label.adjustsFontForContentSizeCategory = true
         }
         floorNumber.textColor = .tertiaryLabel
         floorNumber.textAlignment = .natural
         floorNumber.setContentHuggingPriority(.required, for: .horizontal)
+        timestamp.accessibilityIdentifier = "detail-floor-metadata"
         timestamp.textColor = .secondaryLabel
         // 把菜单装在正文的同级视图上，文字和媒体的触摸不会进入菜单的识别器。
         menuSurface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -142,21 +142,16 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         posterBadge.accessibilityIdentifier = "detail-poster-badge"
         posterBadge.text = DetailListStrings.text("poster")
         posterBadge.textColor = .systemOrange
-        posterBadge.adjustsFontForContentSizeCategory = true
         badgeRow.spacing = 5
         badgeRow.alignment = .center
-        hotBadge.accessibilityIdentifier = "detail-hot-badge"
-        hotBadge.isAccessibilityElement = true
-        hotBadge.accessibilityLabel = DetailListStrings.text("hot-comment")
-        hotBadge.contentMode = .scaleAspectFit
-        hotBadge.image = UIImage(systemName: "flame.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        hotBadge.tintColor = .systemOrange
+        floorBadge.isAccessibilityElement = true
+        floorBadge.contentMode = .scaleAspectFit
         threadButton.setImage(UIImage(systemName: "arrow.turn.down.right"), for: .normal)
         threadButton.tintColor = .tertiaryLabel
         threadButton.isHidden = true
         threadButton.accessibilityLabel = DetailListStrings.text("thread-replies")
         threadButton.addTarget(self, action: #selector(threadButtonTapped), for: .touchUpInside)
-        for view in [posterBadge, badgeRow, hotBadge, threadButton] as [UIView] {
+        for view in [posterBadge, badgeRow, floorBadge, threadButton] as [UIView] {
             view.setContentHuggingPriority(.required, for: .horizontal)
             view.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
@@ -166,8 +161,8 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         identity.addArrangedSubview(posterBadge)
         identity.addArrangedSubview(badgeRow)
         identity.addArrangedSubview(UIView())
-        identity.addArrangedSubview(hotBadge)
-        identity.setCustomSpacing(6, after: hotBadge)
+        identity.addArrangedSubview(floorBadge)
+        identity.setCustomSpacing(6, after: floorBadge)
         identity.addArrangedSubview(threadButton)
         identity.setCustomSpacing(2, after: threadButton)
         identity.addArrangedSubview(floorNumber)
@@ -228,13 +223,13 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     }
 
     func configureHeader(title: String?, requiredLevel: Int?, name: String, isPoster: Bool = false, badges: [String], time: String?,
-                         floor: String?, isHot: Bool = false, showsRiskWarning: Bool = false) {
+                         floor: String?, isHot: Bool = false, isPinnedCopy: Bool = false, showsRiskWarning: Bool = false) {
         let isReply = title == nil
         let hasAuthor = AuthorDisplayPolicy.isDisplayable(name)
-        let metrics = UIFontMetrics(forTextStyle: .subheadline)
-        let small = metrics.scaledFont(for: AppTypography.commentMetadataFont(), compatibleWith: traitCollection)
-        let badgeFont = metrics.scaledFont(for: AppTypography.commentBadgeFont(), compatibleWith: traitCollection)
-        let authorFont = metrics.scaledFont(for: isReply ? AppTypography.commentAuthorFont() : AppTypography.detailMetadataFont(), compatibleWith: traitCollection)
+        // 详情只跟随 App 内字号设置，与正文一致，不随系统字号缩放。
+        let small = AppTypography.commentMetadataFont()
+        let badgeFont = AppTypography.commentBadgeFont()
+        let authorFont = isReply ? AppTypography.commentAuthorFont() : AppTypography.detailMetadataFont()
         let author = NSMutableAttributedString(string: hasAuthor ? name : "", attributes: [
             .font: authorFont, .foregroundColor: isReply ? ReadingColors.text : UIColor.secondaryLabel
         ])
@@ -244,6 +239,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
                                              attributes: [.font: authorFont, .foregroundColor: UIColor.secondaryLabel]))
         }
         metadata.accessibilityLabel = nil
+        metadata.accessibilityValue = !isReply && badges.isEmpty ? time : nil
         metadata.attributedText = author
         metadata.isHidden = author.length == 0
         posterBadge.font = badgeFont
@@ -264,14 +260,19 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         timestamp.font = small
         timestamp.text = time
         timestamp.isHidden = time?.isEmpty != false || (!isReply && badges.isEmpty)
-        hotBadge.isHidden = !isHot || floorNumber.isHidden
+        floorBadge.isHidden = !(isHot || isPinnedCopy) || floorNumber.isHidden
+        floorBadge.image = UIImage(systemName: isPinnedCopy ? "pin.fill" : "flame.fill",
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        floorBadge.tintColor = isPinnedCopy ? .systemRed : .systemOrange
+        floorBadge.accessibilityIdentifier = isPinnedCopy ? "detail-pinned-badge" : "detail-hot-badge"
+        floorBadge.accessibilityLabel = DetailListStrings.text(isPinnedCopy ? "pinned" : "hot-comment")
         header.directionalLayoutMargins = .init(top: 0, leading: hasAuthor ? PostDetailContentLayout.avatarSize + PostDetailContentLayout.avatarSpacing : 0, bottom: 0, trailing: 0)
         wrapBadges(Array(badgeLabels.prefix(badges.count)))
         headerHeight.constant = !isReply && hasAuthor ? PostDetailContentLayout.avatarSize : 0
         header.isHidden = !isReply && !hasAuthor && badges.isEmpty && metadata.isHidden
         separator.isHidden = !isReply
         heading.isHidden = isReply
-        let titleFont = UIFontMetrics(forTextStyle: .headline).scaledFont(for: AppTypography.detailTitleFont(), compatibleWith: traitCollection)
+        let titleFont = AppTypography.detailTitleFont()
         heading.font = titleFont
         heading.attributedText = title.map { title in
             let text = NSMutableAttributedString(string: title, attributes: [.font: titleFont, .foregroundColor: ReadingColors.text])
@@ -292,6 +293,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         avatar.isHidden = !AuthorDisplayPolicy.isDisplayable(name)
         avatar.isUserInteractionEnabled = profileURL != nil
         metadata.isUserInteractionEnabled = profileURL != nil
+        authorName = name
         authorURL = profileURL
         openAuthor = open
         // 名字可点开主页，读屏说明用途。
@@ -312,8 +314,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
             threadButton.accessibilityIdentifier = nil
             return
         }
-        let metrics = UIFontMetrics(forTextStyle: .subheadline)
-        let small = metrics.scaledFont(for: AppTypography.commentMetadataFont(), compatibleWith: traitCollection)
+        let small = AppTypography.commentMetadataFont()
         // 跟随楼号字体缩放，.small + light 让图标比楼号更轻，只作提示不抢阅读注意力。
         let config = UIImage.SymbolConfiguration(font: small, scale: .small)
             .applying(UIImage.SymbolConfiguration(weight: .light))
@@ -333,7 +334,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         let width = contentWidth - header.directionalLayoutMargins.leading
         let spacing = identity.spacing
         func size(_ view: UIView) -> CGFloat { view.isHidden ? 0 : ceil(view.intrinsicContentSize.width) + spacing }
-        var used = size(metadata) + size(posterBadge) + size(hotBadge) + size(threadButton) + size(floorNumber)
+        var used = size(metadata) + size(posterBadge) + size(floorBadge) + size(threadButton) + size(floorNumber)
         var lineHasContent = !metadata.isHidden || !posterBadge.isHidden
         var lines: [[AuthorBadgeLabel]] = [[]]
         for label in labels {
@@ -419,7 +420,8 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        // 细线分支图标与右侧楼号合体为宽松单手热区，点击直达「吃瓜」面板且不干扰列表滚动。
+        // 只在 UIKit 命中当前楼层后扩大楼号热区，避免隐藏的热评拦截其他楼层的触摸。
+        guard let hit = super.hitTest(point, with: event) else { return nil }
         if !threadButton.isHidden, threadButton.isUserInteractionEnabled, openThread != nil {
             let iconRect = threadButton.convert(threadButton.bounds, to: self)
             let combinedRect = floorNumber.isHidden
@@ -430,7 +432,6 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
                 return threadButton
             }
         }
-        guard let hit = super.hitTest(point, with: event) else { return nil }
         guard !floorActions.isEmpty else { return hit }
         if hit === threadButton { return hit }
         if let text = hit as? DetailSelectableTextView {
@@ -462,7 +463,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
             }
         }
         guard interaction.view === avatar || interaction.view === metadata, let authorURL else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: { UserProfileRouter.makeViewController(profileURL: authorURL) })
+        return UserAvatarMenu.avatarConfiguration(url: authorURL, name: authorName, source: self)
     }
 
     private func floorPreview(_ interaction: UIContextMenuInteraction, _ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
@@ -499,9 +500,20 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         animator.addCompletion { [weak self] in self?.showAuthor() }
     }
 
+    func replaceActions(_ configure: () -> Void) {
+        usedButtonCount = 0
+        configure()
+        for button in actionButtons.dropFirst(usedButtonCount) {
+            button.perform = nil
+            button.minimumWidth.constant = 0
+            button.isHidden = true
+        }
+        footer.isHidden = usedButtonCount == 0
+    }
+
     func addVotes(like: Int?, chicken: Int?, oppose: Int?, liked: Bool, rewarded: Bool, opposed: Bool, isOwn: Bool,
                   onLike: (() -> Void)? = nil, onChicken: (() -> Void)? = nil, onOppose: (() -> Void)? = nil) {
-        if (!isOwn && onLike != nil) || (like ?? 0) > 0 {
+        if liked || (!isOwn && onLike != nil) || (like ?? 0) > 0 {
             addAction("like", symbol: liked ? "hand.thumbsup.fill" : "hand.thumbsup", count: like, selected: liked, enabled: !isOwn && onLike != nil, perform: onLike)
         }
         if (!isOwn && onChicken != nil) || (chicken ?? 0) > 0 {
@@ -534,13 +546,15 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         button.isEnabled = enabled || perform == nil
         button.isUserInteractionEnabled = perform != nil
         button.accessibilityTraits = perform == nil ? .staticText : .button
+        if selected { button.accessibilityTraits.insert(.selected) }
+        let displayedCount = selected && (key == "like" || key == "favorite") ? nil : count
         footer.isHidden = false
-        button.setTitle(count.flatMap { $0 > 0 ? " " + (compactCounts ? PostDetailContentLayout.reactionCountText($0) : String($0)) : nil }, for: .normal)
-        button.titleLabel?.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: AppTypography.commentActionFont(), compatibleWith: traitCollection)
-        button.minimumWidth.constant = (count ?? 0) > 0 ? PostDetailContentLayout.reactionActionMinWidth : PostDetailContentLayout.reactionIconOnlyWidth
+        button.setTitle(displayedCount.flatMap { $0 > 0 ? " " + (compactCounts ? PostDetailContentLayout.reactionCountText($0) : String($0)) : nil }, for: .normal)
+        button.titleLabel?.font = AppTypography.commentActionFont()
+        button.minimumWidth.constant = (displayedCount ?? 0) > 0 ? PostDetailContentLayout.reactionActionMinWidth : PostDetailContentLayout.reactionIconOnlyWidth
         button.accessibilityLabel = DetailListStrings.text(label ?? key)
         button.accessibilityIdentifier = identifier
-        button.accessibilityValue = count.map { String($0) }
+        button.accessibilityValue = (key == "like" ? count : displayedCount).map { String($0) }
         button.tintColor = selected ? (key == "chicken" || key == "favorite" ? .systemOrange : .systemRed) : UIColor.secondaryLabel.withAlphaComponent(PostDetailContentLayout.inactiveReactionAlpha)
     }
 
@@ -565,17 +579,12 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         AvatarImageLoader.shared.cancel(on: avatar)
         avatar.image = nil
         authorURL = nil
+        authorName = ""
         openAuthor = nil
         openThread = nil
         threadButton.isHidden = true
         threadButton.accessibilityIdentifier = nil
-        for button in actionButtons.prefix(usedButtonCount) {
-            button.perform = nil
-            button.minimumWidth.constant = 0
-            button.isHidden = true
-        }
-        usedButtonCount = 0
-        footer.isHidden = true
+        replaceActions {}
         footer.contentOffset = .zero
         contentInstalled = false
         request = nil
@@ -688,7 +697,6 @@ final class AuthorBadgeLabel: UILabel {
     override init(frame: CGRect) {
         super.init(frame: frame)
         accessibilityIdentifier = "detail-author-badge"
-        adjustsFontForContentSizeCategory = true
         layer.cornerRadius = 4
         layer.borderWidth = 1
     }
@@ -737,8 +745,7 @@ final class DetailRiskWarningView: UIView {
         icon.tintColor = .systemOrange
         icon.isAccessibilityElement = false
         label.text = Self.message
-        label.font = .preferredFont(forTextStyle: .subheadline)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = AppTypography.font(.subheadline)
         label.textColor = .label
         label.numberOfLines = 0
         for view in [icon, label] {

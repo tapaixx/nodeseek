@@ -37,7 +37,6 @@ final class DetailFloorPreviewScrollView: UIScrollView, UIScrollViewDelegate {
         super.init(frame: frame)
         delegate = self
         backgroundColor = .systemBackground
-        floor.body.scalesPreviewText = true
         floor.body.viewport = self
         floor.body.imageSize = { [weak self] in self?.imageSizes[$0] }
         floor.body.onImageSize = { [weak self] url, size in self?.imageSizes[url] = size }
@@ -63,8 +62,7 @@ final class DetailFloorPreviewScrollView: UIScrollView, UIScrollViewDelegate {
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        if traitCollection.hasDifferentColorAppearance(comparedTo: previous)
-            || traitCollection.preferredContentSizeCategory != previous?.preferredContentSizeCategory {
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previous) {
             invalidateContent()
         }
     }

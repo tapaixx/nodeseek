@@ -8,8 +8,11 @@ nonisolated struct DetailMarkdownParser: Sendable {
     typealias Style = DetailDocument.Style
     let baseURL: URL
     var mediaURLs: [URL: URL] = [:]
+    var rendersTaskListMarkers = true
     /// 网页 linkify 生成的无协议域名链接，按显示文字索引。
     private var fuzzyLinks: [String: URL] = [:]
+
+    private var sourceLines: [Substring] = []
 
     nonisolated private enum ParseError: Error { case unsupported }
 
@@ -38,56 +41,211 @@ nonisolated struct DetailMarkdownParser: Sendable {
         return parser
     }
 
+    private indirect enum ContainerPart {
+        case markdown(Int)
+        case details(Int, String, [ContainerPart])
+        case tabs(Int, [(String, [ContainerPart])])
+
+        func blocks(using fragments: [[Block]]) -> [Block] {
+            switch self {
+            case .markdown(let index): return fragments[index]
+            case let .details(line, title, children):
+                return [.details(line: line, title: title, blocks: children.flatMap { $0.blocks(using: fragments) })]
+            case let .tabs(line, tabs):
+                return [.tabs(line: line, sections: tabs.map { title, children in
+                    .init(title: title, blocks: children.flatMap { $0.blocks(using: fragments) })
+                })]
+            }
+        }
+    }
+
     // 仅在独立行识别站点容器。围栏内的冒号（包括与结束符相同的整行）属于代码。
     // 容器外出现站点未识别的 ::: 行（例如外部博客搬运的 :::note）时，以网页正文是否原样保留为依据决定按普通文字解析还是回退网页。
     private func parseContainers(_ markdown: String, html: String) throws -> [Block] {
         guard markdown.contains(":::") else { return try ordinary(markdown) }
-        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        var result: [Block] = []
-        var buffer: [String] = []
-        var tabs: [DetailDocument.Tab]?
-        var title: String?
-        var fence: (Character, Int)?
+        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        var chunks: [[String]] = []
+        var index = 0
         var plainHTMLText: String?
-        for line in lines {
-            let marker = line.trimmingCharacters(in: .whitespaces)
-            let indent = line.prefix(while: { $0 == " " }).count
-            let atBoundary = indent <= 3 && !line.hasPrefix("\t")
-            if let active = fence {
-                buffer.append(line)
-                if atBoundary && marker.count >= active.1 && marker.allSatisfy({ $0 == active.0 }) { fence = nil }
-                continue
+        // 当折叠结束行与代码围栏冲突时，网页代码块的实际行数可区分正文和代码示例。
+        lazy var webCode = Dictionary(grouping:
+            (try? HTML(html: html, encoding: .utf8))?.xpath("//details//pre/code").compactMap(\.text) ?? [],
+            by: { $0.filter { $0 == "\n" }.count })
+
+        // 列表标记和围栏可以同处一行。由 CommonMark 判定代码结束行，保留列表缩进和内部的容器示例。
+        lazy var listCodeEnds: [Int: Int] = {
+            var ends: [Int: Int] = [:]
+            func visit(_ node: Markup) {
+                for child in node.children {
+                    if child is OrderedList || child is UnorderedList || child is ListItem {
+                        visit(child)
+                    } else if node is ListItem, child is CodeBlock, let range = child.range {
+                        ends[range.lowerBound.line - 1] = range.upperBound.line
+                    }
+                }
             }
-            if atBoundary, let char = marker.first, char == "`" || char == "~" {
-                let count = marker.prefix(while: { $0 == char }).count
-                if count >= 3 && (char != "`" || !marker.dropFirst(count).contains("`")) { fence = (char, count) }
-            }
-            guard atBoundary && marker.hasPrefix(":::") else { buffer.append(line); continue }
-            switch marker {
-            case ":::: tabs" where tabs == nil:
-                result += try ordinary(buffer.joined(separator: "\n"))
-                tabs = []
-            case _ where marker.hasPrefix("::: tab-item ") && tabs != nil && title == nil:
-                guard buffer.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) else { throw ParseError.unsupported }
-                title = String(marker.dropFirst("::: tab-item ".count))
-            case ":::" where title != nil:
-                guard let currentTitle = title else { throw ParseError.unsupported }
-                tabs?.append(.init(title: currentTitle, blocks: try ordinary(buffer.joined(separator: "\n"))))
-                title = nil
-            case "::::" where tabs != nil && title == nil:
-                guard let complete = tabs, !complete.isEmpty,
-                      buffer.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) else { throw ParseError.unsupported }
-                result.append(.tabs(complete))
-                tabs = nil
-            default:
-                guard tabs == nil, isLiteralContainerLine(marker, in: html, cachedPlainText: &plainHTMLText) else { throw ParseError.unsupported }
-                buffer.append(line)
-                continue
-            }
-            buffer.removeAll(keepingCapacity: true)
+            visit(Document(parsing: normalized))
+            return ends
+        }()
+
+        func matchesWebCode(from start: Int, to boundary: Int) -> Bool {
+            guard let candidates = webCode[boundary - start - 1],
+                  let code = Document(parsing: lines[start..<boundary].joined(separator: "\n")).child(at: 0) as? CodeBlock else { return false }
+            return candidates.contains(code.code)
         }
-        guard tabs == nil else { throw ParseError.unsupported }
-        return result + (try ordinary(buffer.joined(separator: "\n")))
+
+        func section(depth: Int, insideDetails: Bool = false, insideTab: Bool = false) throws -> [ContainerPart] {
+            guard depth <= 32 else { throw ParseError.unsupported }
+            var result: [ContainerPart] = []
+            var buffer: [String] = []
+            func flush() {
+                guard !buffer.isEmpty else { return }
+                result.append(.markdown(chunks.count))
+                chunks.append(buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+            while index < lines.count {
+                let start = index
+                let line = lines[index]
+                index += 1
+                let marker = line.trimmingCharacters(in: .whitespaces)
+                guard Self.containerBoundary(line) else { buffer.append(line); continue }
+
+                if let char = marker.first, char == "`" || char == "~" {
+                    let count = marker.prefix(while: { $0 == char }).count
+                    if count >= 3 && (char != "`" || !marker.dropFirst(count).contains("`")) {
+                        // 已闭合的代码围栏保留整段；未闭合的围栏由所在折叠区的结束行截断。
+                        let end = lines[index...].firstIndex { Self.closesFence($0, char: char, count: count) }
+                        let limit = end ?? lines.endIndex
+                        index = end.map { $0 + 1 } ?? limit
+                        var truncatedAt: Int?
+                        if insideDetails {
+                            let boundaries = ((start + 1)..<limit).filter {
+                                Self.containerBoundary(lines[$0]) && lines[$0].trimmingCharacters(in: .whitespaces) == ":::"
+                            }
+                            if !boundaries.isEmpty {
+                                if html.isEmpty {
+                                    truncatedAt = Self.siblingBoundary(lines, boundaries: boundaries, firstClose: end, char: char)
+                                } else if end.map({ matchesWebCode(from: start, to: $0) }) != true {
+                                    truncatedAt = boundaries.first { matchesWebCode(from: start, to: $0) }
+                                }
+                                if truncatedAt == nil, end == nil { truncatedAt = boundaries.first }
+                            }
+                        }
+                        if let truncatedAt { index = truncatedAt }
+                        buffer.append(contentsOf: lines[start..<index])
+                        if truncatedAt != nil { buffer.append(String(repeating: char, count: count)) }
+                        continue
+                    }
+                }
+                if marker.contains("```") || marker.contains("~~~"), let end = listCodeEnds[start] {
+                    buffer.append(contentsOf: lines[start..<end])
+                    index = end
+                    continue
+                }
+                if marker == ":::" && (insideDetails || insideTab) { break }
+                if let title = Self.detailsTitle(marker) {
+                    flush()
+                    result.append(.details(start, title, try section(depth: depth + 1, insideDetails: true)))
+                } else if marker == ":::: tabs" {
+                    flush()
+                    var tabs: [(String, [ContainerPart])] = []
+                    var closed = false
+                    while index < lines.count {
+                        let header = lines[index]
+                        let token = header.trimmingCharacters(in: .whitespaces)
+                        index += 1
+                        if token.isEmpty { continue }
+                        guard Self.containerBoundary(header) else { throw ParseError.unsupported }
+                        if token == "::::" { closed = true; break }
+                        guard token.hasPrefix("::: tab-item ") else { throw ParseError.unsupported }
+                        tabs.append((String(token.dropFirst("::: tab-item ".count)),
+                                     try section(depth: depth + 1, insideTab: true)))
+                    }
+                    guard closed, !tabs.isEmpty else { throw ParseError.unsupported }
+                    result.append(.tabs(start, tabs))
+                } else {
+                    if marker.hasPrefix(":::"),
+                       insideTab || !isLiteralContainerLine(marker, in: html, cachedPlainText: &plainHTMLText) {
+                        throw ParseError.unsupported
+                    }
+                    buffer.append(line)
+                }
+            }
+            flush()
+            return result
+        }
+        let structure = try section(depth: 0)
+        let fragments = try parseFragments(chunks)
+        return structure.flatMap { $0.blocks(using: fragments) }
+    }
+
+    /// 各容器共用一个 CommonMark 文档，使前后向引用、重复定义均由同一张引用表解析。
+    private func parseFragments(_ chunks: [[String]]) throws -> [[Block]] {
+        guard !chunks.isEmpty else { return [] }
+        var source: [String] = []
+        var separators: Set<Int> = []
+        for chunk in chunks {
+            if !source.isEmpty {
+                separators.insert(source.count + 2)
+                source.append(contentsOf: ["", "<!-- -->", ""])
+            }
+            source.append(contentsOf: chunk)
+        }
+        var parser = self
+        parser.sourceLines = source.map { $0[...] }
+        let document = Document(parsing: source.joined(separator: "\n"), options: [.disableSmartOpts])
+        var fragments: [[Block]] = [[]]
+        for node in document.children {
+            if node is HTMLBlock, let line = node.range?.lowerBound.line, separators.contains(line) {
+                fragments.append([])
+            } else {
+                fragments[fragments.count - 1] += try parser.blocks(node)
+            }
+        }
+        guard fragments.count == chunks.count else { throw ParseError.unsupported }
+        return fragments
+    }
+
+    // 纯 Markdown 没有网页用于消歧。只有下一个折叠区有独立的代码围栏时才提前截断。
+    private static func siblingBoundary(_ lines: [String], boundaries: [Int], firstClose: Int?, char: Character) -> Int? {
+        let limit = firstClose ?? lines.endIndex
+        guard let first = boundaries.first,
+              let sibling = lines[(first + 1)..<limit].firstIndex(where: {
+                  let token = $0.trimmingCharacters(in: .whitespaces)
+                  return containerBoundary($0) && detailsTitle(token) != nil
+              }), let boundary = boundaries.last(where: { $0 < sibling }) else { return nil }
+        guard let firstClose else { return boundary }
+        let length = lines[firstClose].trimmingCharacters(in: .whitespaces).count
+        for line in lines[(sibling + 1)..<firstClose] where containerBoundary(line) {
+            let token = line.trimmingCharacters(in: .whitespaces)
+            let fence = token.prefix { $0 == char }
+            let info = token.dropFirst(fence.count)
+            if (3...length).contains(fence.count), !info.isEmpty, char != "`" || !info.contains("`") { return boundary }
+        }
+        // 无语言名的开启行也可能是前一个围栏的结束行，看下一个容器结束前能否配成一对。
+        for line in lines[(firstClose + 1)...] where containerBoundary(line) {
+            if line.trimmingCharacters(in: .whitespaces) == ":::" { break }
+            if closesFence(line, char: char, count: length) { return boundary }
+        }
+        return nil
+    }
+
+    private static func detailsTitle(_ marker: String) -> String? {
+        guard marker.hasPrefix(":::") else { return nil }
+        let body = marker.dropFirst(3).drop(while: { $0 == " " })
+        guard body == "details" || body.hasPrefix("details ") else { return nil }
+        return body.dropFirst("details".count).trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func containerBoundary(_ line: String) -> Bool {
+        line.prefix(while: { $0 == " " }).count <= 3 && !line.drop(while: { $0 == " " }).hasPrefix("\t")
+    }
+
+    private static func closesFence(_ line: String, char: Character, count: Int) -> Bool {
+        let token = line.trimmingCharacters(in: .whitespaces)
+        return containerBoundary(line) && token.count >= count && token.allSatisfy { $0 == char }
     }
 
     /// 网页未把该 `:::` 行当作容器消费时，其非代码正文里会保留开头的字面标记。
@@ -124,7 +282,11 @@ nonisolated struct DetailMarkdownParser: Sendable {
     }
 
     private func ordinary(_ markdown: String) throws -> [Block] {
-        try Document(parsing: markdown, options: [.disableSmartOpts]).children.flatMap(blocks)
+        var parser = self
+        if markdown.contains("[!") || (rendersTaskListMarkers && markdown.contains("[")) {
+            parser.sourceLines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        }
+        return try Document(parsing: markdown, options: [.disableSmartOpts]).children.flatMap(parser.blocks)
     }
 
     private func blocks(_ node: Markup) throws -> [Block] {
@@ -134,12 +296,13 @@ nonisolated struct DetailMarkdownParser: Sendable {
         case let heading as Heading:
             return [.heading(min(6, heading.level + 1), try inlineOnly(node))]
         case is BlockQuote:
+            if let first = node.child(at: 0) as? Paragraph, let callout = calloutHeader(first, in: node) {
+                let body = try inlineBlocks(first, skippingHeader: true) + node.children.dropFirst().flatMap(blocks)
+                return [.callout(callout, body)]
+            }
             return [.quote(try node.children.flatMap(blocks))]
         case is UnorderedList, is OrderedList:
-            let items = try node.children.map { item in
-                guard let item = item as? ListItem, item.checkbox == nil else { throw ParseError.unsupported }
-                return try item.children.flatMap(blocks)
-            }
+            let items = try node.children.map(listItemBlocks)
             return [.list(start: (node as? OrderedList).map { Int($0.startIndex) }, items: items)]
         case let table as Table:
             let rows = [table.head as Markup] + Array(table.body.children)
@@ -153,6 +316,34 @@ nonisolated struct DetailMarkdownParser: Sendable {
         case is ThematicBreak: return [.divider]
         default: throw ParseError.unsupported
         }
+    }
+
+    private func listItemBlocks(_ node: Markup) throws -> [Block] {
+        guard let item = node as? ListItem else { throw ParseError.unsupported }
+        guard item.checkbox != nil else { return try item.children.flatMap(blocks) }
+
+        // 站点把任务标记显示为普通文字；从原文取回被 CommonMark 消费的标记，保留大小写。
+        guard rendersTaskListMarkers, let start = item.range?.lowerBound, sourceLines.indices.contains(start.line - 1),
+              let paragraph = item.child(at: 0) as? Paragraph else { throw ParseError.unsupported }
+        let line = String(decoding: sourceLines[start.line - 1].utf8.dropFirst(start.column - 1), as: UTF8.self)
+        guard let bracket = line.firstIndex(of: "[") else { throw ParseError.unsupported }
+        let marker = String(line[bracket...].prefix(3))
+        guard ["[x]", "[X]", "[ ]"].contains(marker) else { throw ParseError.unsupported }
+        return try inlineBlocks(paragraph, prefix: [.text(marker + " ", [], nil)]) + item.children.dropFirst().flatMap(blocks)
+    }
+
+    // 从引用首行的原文识别标记，保留转义、行内代码及普通引用的语义。
+    // 标题按原文显示，与网页一致：站点把标记后的整行原样放进标题，不再解析其中的 Markdown。
+    private func calloutHeader(_ paragraph: Paragraph, in quote: Markup) -> DetailDocument.Callout? {
+        guard let start = paragraph.range?.lowerBound, start.line == quote.range?.lowerBound.line,
+              sourceLines.indices.contains(start.line - 1) else { return nil }
+        let bytes = sourceLines[start.line - 1].utf8.dropFirst(start.column - 1)
+        let line = String(decoding: bytes, as: UTF8.self)
+        guard line.hasPrefix("[!"), let end = line.firstIndex(of: "]"),
+              let kind = DetailDocument.Callout.Kind(rawValue: line[line.index(line.startIndex, offsetBy: 2)..<end].lowercased()) else { return nil }
+        let suffix = line[line.index(after: end)...]
+        guard suffix.first?.isWhitespace != false else { return nil }
+        return .init(kind: kind, title: suffix.trimmingCharacters(in: .whitespaces))
     }
 
     nonisolated private enum Piece {
@@ -180,9 +371,9 @@ nonisolated struct DetailMarkdownParser: Sendable {
         }
     }
 
-    private func inlineBlocks(_ parent: Markup) throws -> [Block] {
+    private func inlineBlocks(_ parent: Markup, skippingHeader: Bool = false, prefix: [Inline] = []) throws -> [Block] {
         var result: [Block] = []
-        var run: [Inline] = []
+        var run = prefix
         // 图片等块把段落切开后，切口处的换行不再有意义；保留会形成只有换行的空段，图片之间多出一大段空白。
         func flush() {
             while case let .text(text, style, link)? = run.first, text.first == "\n" {
@@ -197,7 +388,17 @@ nonisolated struct DetailMarkdownParser: Sendable {
             if !run.isEmpty { result.append(.paragraph(run)) }
             run.removeAll(keepingCapacity: true)
         }
-        for child in try inlineChildren(parent) {
+        var children = try inlineChildren(parent)[...]
+        if skippingHeader {
+            if let lineEnd = children.firstIndex(where: { $0 is SoftBreak || $0 is LineBreak }) {
+                children = children[children.index(after: lineEnd)...]
+            } else {
+                // 段落跨行却找不到顶层换行，说明换行落在加粗等行内元素里，无法只去掉标题行；交给网页正文，避免吞掉正文。
+                guard let range = parent.range, range.lowerBound.line == range.upperBound.line else { throw ParseError.unsupported }
+                children = []
+            }
+        }
+        for child in children {
             for piece in try pieces(child) {
                 switch piece {
                 case .inline(let inline): run.append(inline)
@@ -254,8 +455,8 @@ nonisolated struct DetailMarkdownParser: Sendable {
             guard let url = destination(image.source) else { return [.block(.brokenImage(alt: image.plainText))] }
             return [.block(.image(alt: image.plainText, url: mediaURLs[url] ?? url))]
         case let anchor as Markdown.Link:
-            if let raw = anchor.destination, let url = URL(string: raw), let id = NodeSeekVoteParser.voteID(in: url) {
-                return [.block(.vote(id))]
+            if let raw = anchor.destination, let block = Self.siteWidget(raw) {
+                return [.block(block)]
             }
             guard let url = destination(anchor.destination) else { throw ParseError.unsupported }
             link = url
@@ -309,6 +510,12 @@ nonisolated struct DetailMarkdownParser: Sendable {
         return end
     }
 
+    private static func siteWidget(_ raw: String) -> Block? {
+        guard let url = URL(string: raw) else { return nil }
+        if let receipt = StardustReceipt(url: url) { return .stardust(receipt) }
+        return NodeSeekVoteParser.voteID(in: url).map(Block.vote)
+    }
+
     private func tokenize(_ text: String, style: Style, link: URL?) throws -> [Piece] {
         guard link == nil else { return [.inline(.text(text, style, link))] }
         let string = text as NSString
@@ -323,8 +530,8 @@ nonisolated struct DetailMarkdownParser: Sendable {
             if string.substring(with: range).hasPrefix("http") { range.length = Self.linkifiedLength(string.substring(with: range)) }
             let token = string.substring(with: range)
             if token.hasPrefix("nsapp://") {
-                guard let url = URL(string: token), let id = NodeSeekVoteParser.voteID(in: url) else { throw ParseError.unsupported }
-                result.append(.block(.vote(id)))
+                guard let block = Self.siteWidget(token) else { throw ParseError.unsupported }
+                result.append(.block(block))
             } else if token.first == ":", let url = NodeSeekStickerLibrary.urlsByToken[String(token.dropFirst().dropLast())] {
                 result.append(.inline(.sticker(token: token, url: mediaURLs[url] ?? url)))
             } else if token.first == "@" {

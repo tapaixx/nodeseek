@@ -130,6 +130,12 @@ final class HotListSettingsViewController: UITableViewController, UITextFieldDel
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         switch Section(rawValue: indexPath.section) {
         case .order:
             let kind = kindOrder[indexPath.row]
@@ -286,6 +292,7 @@ final class HotListSettingsViewController: UITableViewController, UITextFieldDel
         guard !isSaving else { return }
         view.endEditing(true)
         settings.resetToDefaults()
+        HotListService.syncWidgetSources()
         loadDrafts()
         tableView.reloadData()
         BottomToast.show(HotListL10n.text("已恢复默认地址"), in: view)
@@ -340,6 +347,7 @@ final class HotListSettingsViewController: UITableViewController, UITextFieldDel
             BottomToast.dismiss(progressToast)
             guard let self, !Task.isCancelled else { return }
             self.settings.setURLs(urls)
+            HotListService.syncWidgetSources()
             self.isSaving = false
             BottomToast.show(HotListL10n.text("已保存"), in: self.view)
             self.navigationController?.popViewController(animated: true)
@@ -361,17 +369,14 @@ final class HotListURLFieldCell: UITableViewCell {
 
     private let titleLabel: UILabel = {
         let label = UILabel()
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = AppTypography.font(.footnote)
         label.textColor = .secondaryLabel
         return label
     }()
 
     let textField: UITextField = {
         let field = UITextField()
-        field.font = UIFontMetrics(forTextStyle: .subheadline)
-            .scaledFont(for: .monospacedSystemFont(ofSize: 14, weight: .regular))
-        field.adjustsFontForContentSizeCategory = true
+        field.font = AppTypography.monospacedFont(basePointSize: 14)
         field.textColor = .label
         field.keyboardType = .URL
         field.textContentType = .URL

@@ -217,7 +217,12 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         var seenIDs = Set<String>()
         var posts: [PostSummary] = []
 
+        var hasBlockedPosts = false
         for item in document.xpath(XPathRules.postListItems) {
+            if item["class"]?.split(whereSeparator: \.isWhitespace).contains("blocked-post") == true {
+                hasBlockedPosts = true
+                continue
+            }
             guard let post = parsePostListItem(item) else {
                 continue
             }
@@ -226,7 +231,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         }
 
         // 标准列表已命中时不再扫全页 /post- 链接，避免页脚「商业推广」等入口混进列表。
-        guard posts.isEmpty else {
+        guard posts.isEmpty, !hasBlockedPosts else {
             return posts
         }
 
@@ -376,9 +381,13 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
 
         let ownCommentIDs = ownCommentIDs(in: document)
         let commentSources = commentSources(in: document)
+        var configuredPins = reactionConfiguration?.pinnedIDs ?? []
         let comments = document.xpath(XPathRules.postDetailComments).compactMap { item -> Comment? in
-            parseComment(
+            // 首页同一 ID 可出现两次，置顶副本排在普通楼层之前。
+            let configuredPin = configuredPins.remove(item["data-comment-id"] ?? "") != nil
+            return parseComment(
                 item,
+                isPinnedCopy: page == 1 && (configuredPin || item.at_xpath(XPathRules.contentPinnedBadge) != nil),
                 reactionConfiguration: reactionConfiguration,
                 ownCommentIDs: ownCommentIDs,
                 commentSources: commentSources,
@@ -420,7 +429,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             visibleMarkdown: visibleMarkdown(in: bodyItem, sources: commentSources, pageRestricted: restrictedNotice != nil),
             signatureHTML: signatureHTML,
             likeCount: bodyLikeCount,
-            isLikeClicked: bodyItem.map { parseReactionClicked(in: $0, kind: .like) } ?? false,
+            isLikeClicked: bodyItem.map { parseReactionClicked(in: $0, kind: .like, configured: bodyReactionConfiguration?.upvoted) } ?? false,
             chickenLegCount: bodyChickenLegCount,
             isChickenLegClicked: bodyItem.map { parseReactionClicked(in: $0, kind: .chickenLeg) } ?? false,
             opposeCount: bodyOpposeCount,
@@ -518,10 +527,13 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         let status = "contains(concat(' ', normalize-space(@class), ' '), ' blocked ') or contains(concat(' ', normalize-space(@class), ' '), ' deleted ') or contains(concat(' ', normalize-space(@class), ' '), ' restricted ')"
         let text = article.text ?? ""
         // 屏蔽、删除以原文数据的标记和网页结构为准；不按正文字样判断，作者写的「已删除」「权限不足」都是正文。
+        // 提示框标题中站点生成的纯图形 SVG 仅对读屏隐藏；正文及其他隐藏节点仍按原规则检查。
+        let alertIcon = "self::svg[@class='markdown-alert-icon' and @aria-hidden='true' and not(normalize-space(.)) and not(.//*[not(self::path)]) and parent::span[@class='markdown-alert-title' and parent::div[contains(concat(' ',normalize-space(@class),' '),' markdown-alert ')]]]"
+        let hiddenContent = "@hidden or \(Self.displayNoneStyle) or (@aria-hidden='true' and not(\(alertIcon)))"
         guard article.at_xpath("ancestor-or-self::*[\(status) or \(Self.hiddenElement)]") == nil,
-              article.at_xpath(".//*[\(status) or \(Self.hiddenElement)]") == nil else { return nil }
-        if let visible = text.normalizedNonEmpty, article.at_css("a, img, video, pre, table, strong, em, blockquote, ul, ol, del, s, code, br, h1, h2, h3, h4, h5, h6") == nil,
-           markdown.normalizedNonEmpty != visible {
+              article.at_xpath(".//*[\(status) or \(hiddenContent)]") == nil else { return nil }
+        if let visible = text.normalizedNonEmpty, article.at_css(".markdown-alert, a, img, video, pre, table, strong, em, blockquote, ul, ol, del, s, code, br, h1, h2, h3, h4, h5, h6") == nil,
+           markdown.normalizedNonEmpty != visible, !matchesTextWithDividers(markdown, article: article) {
             return nil
         }
         // 原文与网页完全无关时，含链接或强调的状态提示也不能视作正文。
@@ -533,7 +545,21 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         return markdown
     }
 
-    private static let hiddenElement = "@hidden or @aria-hidden='true' or contains(translate(@style,'ABCDEFGHIJKLMNOPQRSTUVWXYZ ','abcdefghijklmnopqrstuvwxyz'),'display:none')"
+    private func matchesTextWithDividers(_ markdown: String, article: Kanna.XMLElement) -> Bool {
+        guard article.at_css("hr") != nil else { return false }
+        // hr 没有文本节点。比对时保留它的位置，并继续核对两侧的完整正文。
+        let visible = article.xpath(".//text() | .//hr").compactMap { node in
+            node.tagName == "hr" ? "---" : node.text
+        }.joined(separator: " ")
+        let source = markdown.replacingOccurrences(
+            of: #"(?m)^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"#,
+            with: "---", options: .regularExpression
+        )
+        return source.normalizedNonEmpty == visible.normalizedNonEmpty
+    }
+
+    private static let displayNoneStyle = "contains(translate(@style,'ABCDEFGHIJKLMNOPQRSTUVWXYZ ','abcdefghijklmnopqrstuvwxyz'),'display:none')"
+    private static let hiddenElement = "@hidden or @aria-hidden='true' or \(displayNoneStyle)"
 
     private func visibleArticleHTML(in item: Kanna.XMLElement?) -> String? {
         guard let article = item?.at_xpath(XPathRules.contentArticle),
@@ -724,12 +750,14 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
 
     private func parseComment(
         _ item: Kanna.XMLElement,
+        isPinnedCopy: Bool,
         reactionConfiguration: PostReactionConfiguration?,
         ownCommentIDs: Set<String> = [],
         commentSources: [String: CommentSource] = [:],
         restrictedNotice: String? = nil
     ) -> Comment? {
-        guard let authorName = firstText(in: item, xpaths: [XPathRules.contentAuthor]) else {
+        guard item["class"]?.split(whereSeparator: \.isWhitespace).contains("blocked-comment") != true,
+              let authorName = firstText(in: item, xpaths: [XPathRules.contentAuthor]) else {
             return nil
         }
 
@@ -757,6 +785,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
 
         return Comment(
             id: id,
+            hasServerID: item["data-comment-id"]?.trimmedNonEmpty != nil,
             anchorID: item["id"]?.trimmedNonEmpty,
             authorName: authorName,
             isPoster: item.at_xpath(XPathRules.contentPosterBadge) != nil,
@@ -772,9 +801,10 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             ),
             contentHTML: restrictedNotice ?? visibleArticleHTML(in: item) ?? "",
             signatureHTML: contentSignatureHTML(in: item),
+            isPinnedCopy: isPinnedCopy,
             isHot: item.at_xpath(XPathRules.contentHotBadge) != nil,
             likeCount: likeCount,
-            isLikeClicked: parseReactionClicked(in: item, kind: .like),
+            isLikeClicked: parseReactionClicked(in: item, kind: .like, configured: commentReactionConfiguration?.upvoted),
             chickenLegCount: chickenLegCount,
             isChickenLegClicked: parseReactionClicked(in: item, kind: .chickenLeg),
             opposeCount: opposeCount,
@@ -907,8 +937,9 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         return nil
     }
 
-    private func parseReactionClicked(in item: Kanna.XMLElement, kind: ReactionKind) -> Bool {
-        item.xpath(".//*[contains(concat(' ', normalize-space(@class), ' '), ' clicked ')]" + Self.outsidePostText).contains { node in
+    private func parseReactionClicked(in item: Kanna.XMLElement, kind: ReactionKind, configured: Bool? = nil) -> Bool {
+        if let configured, !hasRenderedReactionMenu(in: item) { return configured }
+        return item.xpath(".//*[contains(concat(' ', normalize-space(@class), ' '), ' clicked ')]" + Self.outsidePostText).contains { node in
             node.matchesReaction(kind)
         }
     }
@@ -918,6 +949,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
     }
 
     private struct PostReactionConfiguration {
+        let pinnedIDs: Set<String>
         let collectionCount: Int?
         let collected: Bool?
         let commentsByID: [String: CommentReactionConfiguration]
@@ -942,6 +974,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
     private struct CommentReactionConfiguration {
         let commentID: String?
         let floorIndex: Int?
+        let upvoted: Bool?
         let likeCount: Int?
         let chickenLegCount: Int?
         let opposeCount: Int?
@@ -979,8 +1012,12 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             return nil
         }
 
-        let comments = (postData["comments"] as? [[String: Any]] ?? [])
-            .map(parseCommentReactionConfiguration(from:))
+        let rawComments = postData["comments"] as? [[String: Any]] ?? []
+        let pinnedIDs = Set(rawComments.compactMap { comment -> String? in
+            guard boolValue(in: comment, keys: ["pined"]) == true else { return nil }
+            return intValue(in: comment, keys: ["commentId"]).map(String.init)
+        })
+        let comments = rawComments.map(parseCommentReactionConfiguration(from:))
         var commentsByID: [String: CommentReactionConfiguration] = [:]
         var commentsByFloor: [Int: CommentReactionConfiguration] = [:]
 
@@ -1002,6 +1039,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         }
 
         return PostReactionConfiguration(
+            pinnedIDs: pinnedIDs,
             collectionCount: collectionCount,
             collected: collected,
             commentsByID: commentsByID,
@@ -1014,6 +1052,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             commentID: stringValue(in: comment, keys: ["commentId", "commentID", "id"])
                 ?? intValue(in: comment, keys: ["commentId", "commentID", "id"]).map(String.init),
             floorIndex: intValue(in: comment, keys: ["floorIndex", "floor"]),
+            upvoted: boolValue(in: comment, keys: ["upvoted"]),
             likeCount: intValue(in: comment, keys: ["upvoteCount"]),
             chickenLegCount: intValue(in: comment, keys: ["likeCount"]),
             opposeCount: intValue(in: comment, keys: ["dislikeCount"])

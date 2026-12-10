@@ -10,8 +10,8 @@ nonisolated struct DetailFloorRequest: Equatable, Sendable {
 
 nonisolated indirect enum DetailLayoutBlock: Sendable {
     case text(DetailTextSnapshot)
-    case quote([DetailLayoutBlock])
-    case tabs(sections: [DetailDocument.Tab], firstPage: [DetailLayoutBlock])
+    case quote([DetailLayoutBlock], callout: DetailDocument.Callout? = nil)
+    case tabs(line: Int, sections: [DetailDocument.Tab], firstPage: [DetailLayoutBlock])
     case widget(DetailDocument.Block)
 }
 
@@ -87,13 +87,20 @@ nonisolated struct DetailFloorRenderer: Sendable {
     }
 
     @MainActor
-    func startTab(_ section: DetailDocument.Tab, appearance: DetailTextAppearance, width: CGFloat,
+    func startSection(_ content: [DetailDocument.Block], appearance: DetailTextAppearance, width: CGFloat,
                   deliver: @escaping @MainActor @Sendable ([DetailLayoutBlock]) -> Void) -> Task<Void, Never> {
         Task.detached(priority: .userInitiated) {
-            guard let blocks = try? layout(section.blocks, appearance: appearance, width: width),
+            guard let blocks = try? layout(content, appearance: appearance, width: width),
                   !Task.isCancelled else { return }
             await deliver(blocks)
         }
+    }
+
+    /// 聊天气泡与帖子共用解析和排版。旧私信保留原文字面及换行。
+    func layoutMessage(_ text: String, markdown: Bool, appearance: DetailTextAppearance) -> [DetailLayoutBlock] {
+        let plain: [DetailDocument.Block] = [.paragraph([.text(text, [], nil)])]
+        let parsed = markdown ? CommentReplyRelationParser.pureMarkdownDocument(from: text, mediaURLs: mediaURLs).blocks : plain
+        return (try? layout(parsed.isEmpty ? plain : parsed, appearance: appearance, width: appearance.width)) ?? []
     }
 
     private func layout(_ blocks: [DetailDocument.Block], appearance: DetailTextAppearance, width: CGFloat,
@@ -126,6 +133,9 @@ nonisolated struct DetailFloorRenderer: Sendable {
             case .quote(let nested):
                 try flush()
                 result.append(.quote(try layout(nested, appearance: appearance, width: DetailQuoteLayout.contentWidth(width), inQuote: true)))
+            case .callout(let header, let nested):
+                try flush()
+                result.append(.quote(try layout(nested, appearance: appearance, width: DetailQuoteLayout.contentWidth(width), inQuote: true), callout: header))
             case .list(let start, let items):
                 // 与网页默认列表样式一致：一级实心圆点，二级空心圆点，更深用方块。
                 let level = listLevel + 1
@@ -145,11 +155,11 @@ nonisolated struct DetailFloorRenderer: Sendable {
                 }
                 // 列表末项与后文的间距和段落相同。
                 if let last = paragraphs.indices.last, paragraphs[last].isListItem { paragraphs[last].endsList = true }
-            case .tabs(let tabs):
+            case let .tabs(line, tabs):
                 try flush()
                 if let first = tabs.first {
                     let visible = try layout(first.blocks, appearance: appearance, width: width)
-                    result.append(.tabs(sections: tabs, firstPage: visible))
+                    result.append(.tabs(line: line, sections: tabs, firstPage: visible))
                 }
             default:
                 try flush()

@@ -79,7 +79,6 @@ final class PostListSideMenuViewController: UIViewController {
     private let nameLabel: UILabel = {
         let label = UILabel()
         label.text = "未登录"
-        label.font = .preferredFont(forTextStyle: .headline)
         label.textColor = ReadingColors.text
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
@@ -91,7 +90,6 @@ final class PostListSideMenuViewController: UIViewController {
     private let statsLabel: UILabel = {
         let label = UILabel()
         label.text = "登录后同步账号信息"
-        label.font = .preferredFont(forTextStyle: .footnote)
         label.textColor = .secondaryLabel
         label.numberOfLines = 2
         label.lineBreakMode = .byTruncatingTail
@@ -232,6 +230,11 @@ final class PostListSideMenuViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         setupUI()
+        updateTextSize()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateTextSize),
+            name: AppTextSizeSettings.didChangeNotification, object: nil
+        )
         configureAccountController()
         observeNotificationUnreadCount()
         accountController.start()
@@ -254,6 +257,18 @@ final class PostListSideMenuViewController: UIViewController {
         mailButton.accessibilityValue = badge.map { "\($0) 封未读" }
     }
 
+    /// 侧栏常驻首页，从侧栏进入设置改字号后返回需立即生效。
+    @objc private func updateTextSize() {
+        nameLabel.font = AppTypography.font(.headline)
+        statsLabel.font = AppTypography.font(.footnote)
+        // 按钮标题字体在配置转换里读取当前字号，这里只需触发重新配置。
+        [
+            switchAccountButton, postsEntryButton, commentsEntryButton, favoritesEntryButton,
+            newDiscussionButton, checkInButton, notificationButton, searchButton,
+            recentVisitedButton, hotListButton, probeButton, mailButton, settingsButton
+        ].forEach { $0.setNeedsUpdateConfiguration() }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         avatarImageView.layer.cornerRadius = avatarImageView.bounds.width / 2
@@ -269,6 +284,7 @@ final class PostListSideMenuViewController: UIViewController {
         configuration.baseForegroundColor = .label
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)
         configuration.title = title
+        configuration.setTitleFont(AppTypography.font(.body))
         button.configuration = configuration
         button.contentHorizontalAlignment = .leading
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -295,11 +311,7 @@ final class PostListSideMenuViewController: UIViewController {
         configuration.imagePadding = 2
         configuration.imagePlacement = .leading
         configuration.title = label
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .preferredFont(forTextStyle: .caption2)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(.caption2))
         configuration.baseForegroundColor = .secondaryLabel
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
         button.configuration = configuration
@@ -445,6 +457,9 @@ final class PostListSideMenuViewController: UIViewController {
             constant: -SideMenuLayout.width
         )
         self.sideMenuLeadingConstraint = sideMenuLeadingConstraint
+        // 入口行默认与昵称左对齐；大字号下放不下时整行左移，而不是超出侧栏或压缩成省略号。
+        let extensionEntryLeadingConstraint = extensionEntryStackView.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor)
+        extensionEntryLeadingConstraint.priority = UILayoutPriority(700)
 
         NSLayoutConstraint.activate([
             backdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -478,13 +493,18 @@ final class PostListSideMenuViewController: UIViewController {
             accountHeaderButton.topAnchor.constraint(equalTo: avatarImageView.topAnchor, constant: -8),
             accountHeaderButton.bottomAnchor.constraint(equalTo: avatarImageView.bottomAnchor, constant: 8),
 
-            extensionEntryStackView.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
+            extensionEntryLeadingConstraint,
+            extensionEntryStackView.leadingAnchor.constraint(greaterThanOrEqualTo: avatarImageView.leadingAnchor),
+            extensionEntryStackView.trailingAnchor.constraint(
+                lessThanOrEqualTo: sideMenuView.trailingAnchor,
+                constant: -SideMenuLayout.horizontalInset
+            ),
             extensionEntryStackView.topAnchor.constraint(equalTo: statsLabel.bottomAnchor, constant: 4),
-            extensionEntryStackView.heightAnchor.constraint(equalToConstant: 24),
+            extensionEntryStackView.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
-            postsEntryButton.heightAnchor.constraint(equalToConstant: 24),
-            commentsEntryButton.heightAnchor.constraint(equalToConstant: 24),
-            favoritesEntryButton.heightAnchor.constraint(equalToConstant: 24),
+            postsEntryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            commentsEntryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            favoritesEntryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
 
             settingsButton.leadingAnchor.constraint(equalTo: sideMenuView.leadingAnchor, constant: SideMenuLayout.horizontalInset),
             settingsButton.trailingAnchor.constraint(equalTo: sideMenuView.trailingAnchor, constant: -SideMenuLayout.horizontalInset),

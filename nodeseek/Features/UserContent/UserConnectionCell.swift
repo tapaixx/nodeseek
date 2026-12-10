@@ -3,6 +3,7 @@ import UIKit
 @MainActor
 final class UserConnectionCell: UITableViewCell {
     private let avatar = UIImageView()
+    private var member: UserConnectionRecord?
     private let nameLabel = UILabel()
     private let bioLabel = UILabel()
     private let statsLabel = UILabel()
@@ -13,6 +14,8 @@ final class UserConnectionCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .secondarySystemGroupedBackground
+        avatar.isUserInteractionEnabled = true
+        avatar.addInteraction(UIContextMenuInteraction(delegate: self))
         avatar.contentMode = .scaleAspectFill
         avatar.layer.cornerRadius = 10
         avatar.layer.cornerCurve = .continuous
@@ -23,15 +26,14 @@ final class UserConnectionCell: UITableViewCell {
             avatar.widthAnchor.constraint(equalToConstant: 44),
             avatar.heightAnchor.constraint(equalToConstant: 44)
         ])
-        nameLabel.font = .preferredFont(forTextStyle: .headline)
+        nameLabel.font = AppTypography.font(.headline)
         nameLabel.textColor = ReadingColors.text
-        bioLabel.font = .preferredFont(forTextStyle: .footnote)
+        bioLabel.font = AppTypography.font(.footnote)
         bioLabel.textColor = .secondaryLabel
-        statsLabel.font = .preferredFont(forTextStyle: .caption1)
+        statsLabel.font = AppTypography.font(.caption1)
         statsLabel.textColor = .secondaryLabel
         [nameLabel, bioLabel, statsLabel].forEach {
             $0.numberOfLines = 0
-            $0.adjustsFontForContentSizeCategory = true
         }
         let info = UIStackView(arrangedSubviews: [nameLabel, bioLabel])
         info.axis = .vertical
@@ -61,10 +63,12 @@ final class UserConnectionCell: UITableViewCell {
     override func prepareForReuse() {
         super.prepareForReuse()
         AvatarImageLoader.shared.cancel(on: avatar)
+        member = nil
         onToggleFollow = nil
     }
 
     func configure(_ record: UserConnectionRecord, isUpdatingFollow: Bool = false, showsFollowButton: Bool = true) {
+        member = record
         followButton.isHidden = !showsFollowButton
         configureFollowButton(followed: record.followed ?? false, busy: isUpdatingFollow)
         AvatarImageLoader.shared.cancel(on: avatar)
@@ -81,6 +85,18 @@ final class UserConnectionCell: UITableViewCell {
     }
 }
 
+extension UserConnectionCell: UIContextMenuInteractionDelegate {
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let member else { return nil }
+        let follow = onToggleFollow.map { toggle in
+            UserAvatarMenu.followAction(followed: member.followed == true, busy: !followButton.isUserInteractionEnabled, perform: toggle)
+        }
+        return UserAvatarMenu.avatarConfiguration(url: NodeSeekNotificationURLBuilder.profileURL(memberID: member.uid),
+                                                 name: member.name, source: self, followAction: follow)
+    }
+}
+
 extension UIButton {
     /// 关注按钮，列表和个人页共用。
     /// 未关注：反色实心胶囊，作为主操作；已关注：灰底弱化，点按后确认取消
@@ -92,11 +108,7 @@ extension UIButton {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
         )
         configuration.imagePadding = 3
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var attributes = attributes
-            attributes.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 13.5, weight: .semibold))
-            return attributes
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 14, weight: .semibold))
         configuration.baseForegroundColor = followed ? .secondaryLabel : .systemBackground
         configuration.background.backgroundColor = followed ? .tertiarySystemFill : .label
         configuration.cornerStyle = .capsule

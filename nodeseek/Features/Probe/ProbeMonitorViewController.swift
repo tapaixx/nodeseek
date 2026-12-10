@@ -7,11 +7,14 @@ final class ProbeMonitorViewController: UIViewController {
     private let tableView = UITableView(frame: .zero, style: .plain)
     private let heroCarousel = ProbeHeroCarouselView()
     private let chipsView = ProbeFilterChipsView()
-    private let errorLabel = ProbeStyle.label(.systemFont(ofSize: 12, weight: .medium), .systemRed, lines: 0)
+    private let errorLabel = ProbeStyle.label(AppTypography.font(basePointSize: 12, weight: .medium), .systemRed, lines: 0)
     private let headerContainer = UIView()
-    private let searchBar = ProbeSearchBarView()
+    private let searchBar = ProbeSearchBarView(textBasePointSize: 14)
     private lazy var emptyView = makeEmptyView()
     private var relativeTimer: Timer?
+    #if DEBUG && targetEnvironment(simulator)
+    private var didOpenE2EEditor = false
+    #endif
 
     init(viewModel: ProbeMonitorViewModel? = nil) {
         self.viewModel = viewModel ?? ProbeMonitorViewModel()
@@ -43,6 +46,21 @@ final class ProbeMonitorViewController: UIViewController {
             MainActor.assumeIsolated { self?.renderHeader() }
         }
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !didOpenE2EEditor,
+              let target = ProcessInfo.processInfo.environment["NODESEEK_E2E_PROBE_EDITOR"] else { return }
+        didOpenE2EEditor = true
+        // 跳过会随探针刷新重建的菜单，测试仍走页面的输入、校验和保存。
+        if target == "new" {
+            presentEditor(for: nil)
+        } else if let id = UUID(uuidString: target), viewModel.instance(id: id) != nil {
+            presentEditor(for: id)
+        }
+    }
+    #endif
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
@@ -304,7 +322,12 @@ final class ProbeMonitorViewController: UIViewController {
         let alert = UIAlertController(title: "删除“\(instance.name)”？", message: "只删除本机的配置和缓存，不影响面板。", preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: "删除探针", style: .destructive) { [weak self] _ in
             guard let self else { return }
-            Task { await self.viewModel.deleteInstance(id: id) }
+            Task {
+                if await self.viewModel.deleteInstance(id: id) { return }
+                let alert = UIAlertController(title: ProbeFetchError.credentialUnavailable.message(), message: nil, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: NSLocalizedString("好", tableName: "Probe", comment: ""), style: .cancel))
+                self.present(alert, animated: true)
+            }
         })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         if let popover = alert.popoverPresentationController {
@@ -331,9 +354,9 @@ final class ProbeMonitorViewController: UIViewController {
         let icon = UIImageView(image: UIImage(systemName: "server.rack"))
         icon.tintColor = .secondaryLabel
         icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 40, weight: .light)
-        let title = ProbeStyle.label(.systemFont(ofSize: 17, weight: .semibold))
+        let title = ProbeStyle.label(AppTypography.font(basePointSize: 17, weight: .semibold))
         title.text = "还没有添加探针"
-        let body = ProbeStyle.label(.systemFont(ofSize: 14), .secondaryLabel, lines: 0)
+        let body = ProbeStyle.label(AppTypography.font(basePointSize: 14), .secondaryLabel, lines: 0)
         body.text = "填入 Komari 或极简探针的面板地址，即可查看服务器的在线状态和负载。只读取游客可见的数据，不需要登录。"
         body.textAlignment = .center
         var config = UIButton.Configuration.filled()
@@ -342,6 +365,7 @@ final class ProbeMonitorViewController: UIViewController {
         config.baseBackgroundColor = .label
         config.baseForegroundColor = .systemBackground
         config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 22, bottom: 10, trailing: 22)
+        config.setTitleFont(AppTypography.font(.body))
         let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.presentEditor(for: nil) })
         button.accessibilityIdentifier = "probe-empty-add"
         let stack = UIStackView(arrangedSubviews: [icon, title, body, button])
@@ -353,7 +377,7 @@ final class ProbeMonitorViewController: UIViewController {
     }
 
     private func makeNoResultView() -> UIView {
-        let label = ProbeStyle.label(.systemFont(ofSize: 15), .secondaryLabel)
+        let label = ProbeStyle.label(AppTypography.font(basePointSize: 15), .secondaryLabel)
         label.text = viewModel.query.isEmpty ? "没有\(viewModel.filter.title)的服务器" : "没有匹配的服务器"
         let container = UIView()
         label.translatesAutoresizingMaskIntoConstraints = false

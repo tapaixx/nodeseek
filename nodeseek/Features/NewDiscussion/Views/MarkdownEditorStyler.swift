@@ -13,7 +13,7 @@ enum MarkdownEditorStyler {
     }
 
     static func baseFont(compatibleWith traits: UITraitCollection? = nil) -> UIFont {
-        UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+        AppTypography.font(.body, compatibleWith: traits)
     }
 
     static func baseAttributes(compatibleWith traits: UITraitCollection? = nil) -> [NSAttributedString.Key: Any] {
@@ -54,7 +54,7 @@ enum MarkdownEditorStyler {
             return [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: secondaryTextColor]
         case .inlineCode, .codeBlock:
             return [
-                .font: UIFont.monospacedSystemFont(ofSize: baseFont.pointSize, weight: .regular),
+                .font: AppTypography.monospacedFont(exactPointSize: baseFont.pointSize, weight: .regular),
                 .foregroundColor: UIColor.label,
                 .backgroundColor: UIColor.secondarySystemFill
             ]

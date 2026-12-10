@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import UIKit
 @testable import nodeseek
 
 @MainActor
@@ -1440,6 +1441,18 @@ private final class SpyPostDetailInteractor: PostDetailInteractorInput {
         submittedReplyContent = content
     }
 
+    var pinRequests: [Bool] = []
+    var pinResponseMessage: String?
+    var onPinRequest: (() -> Void)?
+    func setCommentPinned(_ pinned: Bool, commentID: Int) async throws {
+        #expect(commentID == 14280362)
+        pinRequests.append(pinned)
+        onPinRequest?()
+        try PostDetailInteractor.validatePinResponse([
+            "statusCode": 200,
+            "response": ["message": pinResponseMessage ?? (pinned ? "added" : "removed")]
+        ], pinned: pinned)
+    }
     func addFavorite() {
         favoriteSubmitCount += 1
     }
@@ -1588,7 +1601,7 @@ private final class SpyPostDetailView: PostDetailViewProtocol {
     func refreshCurrentCommentPage(detail: PostDetail) { refreshedCommentPageDetails.append(detail) }
     func appendCommentPage(detail: PostDetail) { appendedCommentPageDetails.append(detail) }
     func updateAuthorRiskWarning(postID: String, isVisible: Bool) {}
-    func updatePostBody(detail: PostDetail) { updatedPostBodyDetails.append(detail) }
+    func updatePostReactions(detail: PostDetail) { updatedPostBodyDetails.append(detail) }
     func updateCommentLike(commentID: String, count: Int?, isClicked: Bool) {
         updatedCommentLikeEvents.append((commentID: commentID, count: count, isClicked: isClicked))
     }
@@ -1622,5 +1635,199 @@ private final class SpyVisitedPostStore: VisitedPostStoreProtocol {
     }
 
     func clearAll() {
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct CommentPinTests {
+    private let postID = "1067259"
+
+    /// 与线上 #20 相同：首页带图钉，第二页原楼 ID 相同且 pined 为 false。
+    private func detail(page: Int, pinned: Bool, uid: Int? = 7, targetFloor: Int = 20) throws -> PostDetail {
+        let user = uid.map { "\"user\":{\"member_id\":\($0)}," } ?? ""
+        let config = "{\(user)\"postData\":{\"op\":{\"uid\":7},\"comments\":[{\"commentId\":14280362,\"pined\":\(pinned && page == 1)}]}}"
+        func row(_ floor: Int, _ id: Int, _ badge: String = "") -> String {
+            """
+            <li class="content-item" data-comment-id="\(id)" id="\(floor)">
+              <div class="nsk-content-meta-info"><a class="author-name">Reader</a>
+              <div class="floor-link-wrapper">\(badge)<a class="floor-link">#\(floor)</a></div></div>
+              <article class="post-content">Reply</article></li>
+            """
+        }
+        let pin = row(targetFloor, 14280362, "<svg class='pined-comment-badge'><use href='#pin'></use></svg>")
+        let hot = row(18, 14280214, "<div class='hot-badge'></div>")
+        let firstReply = row(1, targetFloor == 1 ? 14280362 : 14279659)
+        let rows = page == 1 ? (pinned ? pin : "") + hot + firstReply : row(targetFloor, 14280362)
+        let html = """
+        <div class="post-title"><h1>Test</h1></div><ul class="comments">\(rows)</ul>
+        <script id="nodeseek-captured-config">\(config)</script>
+        """
+        return try KannaNodeSeekParser(baseURL: NodeSeekSite.baseURL)
+            .parsePostDetail(html: html, url: NodeSeekSite.postURL(id: postID, page: page))
+    }
+
+    private func cell(_ view: PostDetailViewController, row: Int) throws -> DetailFloorListCell {
+        view.collectionList.scroll(to: row, position: .centeredVertically)
+        view.collectionList.view.layoutIfNeeded()
+        return try #require(view.collectionList.view.cellForItem(at: IndexPath(item: row, section: 0)) as? DetailFloorListCell)
+    }
+
+    @Test(arguments: [nil, 9, 7] as [Int?])
+    func onlyOwnerSeesPinOnReplies(uid: Int?) throws {
+        let presenter = SpyPostDetailInteractor()
+        let vc = PostDetailViewController(presenter: PostDetailPresenter(interactor: presenter, router: SpyPostDetailRouter()))
+        vc.loadViewIfNeeded()
+        vc.view.frame = UIScreen.main.bounds
+        vc.view.layoutIfNeeded()
+        vc.render(detail: try detail(page: 1, pinned: false, uid: uid))
+        let title = DetailListStrings.text("pin")
+        let header = try cell(vc, row: 0)
+        #expect(!header.floorActions.contains { $0.title == title })
+        let reply = try cell(vc, row: #require(vc.testCurrentPageAnchorRow(for: "1")))
+        #expect(reply.floorActions.contains { $0.title == title } == (uid == 7))
+    }
+
+    @Test func crossPagePinConfirmRefreshJumpAndRemove() async throws {
+        let interactor = SpyPostDetailInteractor()
+        let presenter = PostDetailPresenter(interactor: interactor, router: SpyPostDetailRouter(), initialPage: 2)
+        let vc = PostDetailViewController(presenter: presenter)
+        presenter.setView(vc)
+        vc.loadViewIfNeeded()
+        vc.view.frame = UIScreen.main.bounds
+        vc.view.layoutIfNeeded()
+
+        var second = try detail(page: 2, pinned: false)
+        second.ownerPinnedCommentIDs = []
+        presenter.didLoadPostDetail(.init(detail: second))
+        let original = try cell(vc, row: #require(vc.testCurrentPageAnchorRow(for: "20")))
+        var context: PostDetailActionConfirmationContext?
+        var confirm: (@MainActor () -> Void)?
+        vc.actionConfirmationPresenter = { _, value, handler in context = value; confirm = handler }
+        let pin = try #require(original.floorActions.first { $0.title == DetailListStrings.text("pin") })
+        #expect(pin.perform())
+        #expect(context == .pinComment && context?.message.contains("5") == true)
+        confirm = nil
+        #expect(interactor.pinRequests.isEmpty)
+        #expect(pin.perform())
+        confirm?()
+        for _ in 0..<50 where interactor.loadedPages.last != 1 { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(interactor.loadedPages.last == 1)
+        #expect(interactor.pinRequests == [true])
+        #expect(vc.toastLabel.text == DetailListStrings.text("pin-success"))
+        #expect(!vc.loadingIndicator.isAnimating)
+
+        let first = try detail(page: 1, pinned: true)
+        presenter.didLoadPostDetail(.init(detail: first))
+        #expect(vc.comments.map(\.anchorID) == ["20", "18", "1"])
+        #expect(vc.comments[0].isPinnedCopy && vc.comments[1].isHot)
+        let copy = try cell(vc, row: #require(vc.testCurrentPageAnchorRow(for: "20")))
+        let jump = try #require(copy.floorActions.first { $0.title == DetailListStrings.text("original-floor") })
+        #expect(jump.perform())
+        #expect(interactor.loadedPages.last == 2)
+        #expect(vc.pendingInitialAnchorID == "20")
+        presenter.didCancelLoadPostDetail()
+        #expect(vc.pendingInitialAnchorID == nil)
+        #expect(jump.perform())
+        second.ownerPinnedCommentIDs = first.ownerPinnedCommentIDs
+        presenter.didLoadPostDetail(.init(detail: second))
+        #expect(vc.comments[0].id == first.comments[0].id && !vc.comments[0].isPinnedCopy)
+        let reply = try cell(vc, row: #require(vc.testCurrentPageAnchorRow(for: "20")))
+        let remove = try #require(reply.floorActions.first { $0.title == DetailListStrings.text("unpin") })
+        #expect(remove.perform())
+        #expect(context == .unpinComment)
+        confirm = nil
+        #expect(interactor.pinRequests == [true])
+        #expect(remove.perform())
+        confirm?()
+        for _ in 0..<50 where interactor.loadedPages.last != 1 { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(interactor.pinRequests == [true, false])
+        #expect(vc.toastLabel.text == DetailListStrings.text("unpin-success"))
+        #expect(!vc.loadingIndicator.isAnimating)
+        #expect(interactor.loadedPages.last == 1)
+        presenter.didLoadPostDetail(.init(detail: try detail(page: 1, pinned: false)))
+        #expect(vc.comments.map(\.anchorID) == ["18", "1"])
+    }
+
+    @Test func pinnedFirstPageReplyTargetsOriginalWhenBothRowsAreLoaded() throws {
+        let first = try detail(page: 1, pinned: true, targetFloor: 1)
+        let matches = first.comments.filter { $0.id == "14280362" }
+        #expect(matches.map(\.isPinnedCopy) == [true, false])
+        let vc = PostDetailViewController(presenter: SpyPostDetailPresenter())
+        vc.loadViewIfNeeded()
+        vc.render(detail: first)
+        let location = try #require(vc.indexPathForCurrentPageAnchor("1"))
+        guard case .comment(let index) = vc.detailRows[location.row] else {
+            Issue.record("楼层锚点应定位到普通回复")
+            return
+        }
+        #expect(first.comments[index].id == "14280362")
+        #expect(!first.comments[index].isPinnedCopy)
+    }
+
+    @Test func pinAcknowledgementThroughWebView() async throws {
+        let fallback = DetailListStrings.text("pin-failed")
+        let cases: [(pinned: Bool, status: Int, body: String, errorMessage: String?)] = [
+            (true, 200, #"{"success":true,"message":"操作完成"}"#, nil),
+            (false, 200, #"{"success":true}"#, nil),
+            (true, 200, #"{"message":"added"}"#, nil),
+            (false, 200, #"{"msg":"removed"}"#, nil),
+            (true, 200, #"{"success":false,"message":"added"}"#, fallback),
+            (false, 403, #"{"message":"removed"}"#, fallback),
+            (true, 200, #"{"success":true,"code":200,"message":"removed"}"#, fallback),
+            (false, 200, #"{"message":"added"}"#, fallback),
+            (true, 200, #"{"error":"added"}"#, fallback),
+            (true, 200, #"{"success":1,"message":"added"}"#, fallback),
+            (true, 200, "<html>verification</html>", fallback),
+            (false, 200, "", fallback),
+            (true, 200, #"{"error":"无权置顶","message":"added"}"#, "无权置顶"),
+            (false, 200, #"{"success":false,"message":"无权取消置顶"}"#, "无权取消置顶")
+        ]
+        for item in cases {
+            let page = try WebViewJSONPostFixture.page(path: "/api/content/pin-comment", body: item.body, status: item.status)
+            let post = PostSummary(id: postID, title: "", url: page, authorName: "", nodeName: nil,
+                                   replyCount: 1, lastActivityText: nil)
+            let interactor = PostDetailInteractor(post: post)
+            do {
+                try await interactor.setCommentPinned(item.pinned, commentID: 42)
+                #expect(item.errorMessage == nil)
+            } catch {
+                #expect(error.localizedDescription == item.errorMessage)
+            }
+        }
+    }
+
+    @Test func serverRejectionShowsItsMessageWithoutReload() async throws {
+        let interactor = SpyPostDetailInteractor()
+        interactor.pinResponseMessage = "鸡腿不足"
+        let presenter = PostDetailPresenter(interactor: interactor, router: SpyPostDetailRouter())
+        let view = SpyPostDetailView()
+        presenter.setView(view)
+        var second = try detail(page: 2, pinned: false)
+        second.ownerPinnedCommentIDs = []
+        presenter.didLoadPostDetail(.init(detail: second))
+        let succeeded = await presenter.confirmCommentPin(second.comments[0], pinned: true)
+        #expect(!succeeded)
+        #expect(view.failureToastMessages == ["鸡腿不足"])
+        #expect(interactor.loadedPages.isEmpty)
+    }
+
+    @Test func completedPinReloadsTheHomepageEvenDuringAManualRefresh() async throws {
+        let interactor = SpyPostDetailInteractor()
+        let presenter = PostDetailPresenter(interactor: interactor, router: SpyPostDetailRouter(), initialPage: 2)
+        let view = SpyPostDetailView()
+        presenter.setView(view)
+        interactor.onPinRequest = { [weak presenter] in presenter?.refreshInitialPage() }
+
+        var second = try detail(page: 2, pinned: false)
+        second.ownerPinnedCommentIDs = []
+        presenter.didLoadPostDetail(.init(detail: second))
+        #expect(await presenter.confirmCommentPin(second.comments[0], pinned: true))
+        presenter.reloadAfterCommentPin()
+
+        #expect(interactor.loadedPages == [2, 1])
+        #expect(view.hideLoadingMoreCommentsCount == 1)
+        presenter.didLoadPostDetail(.init(detail: try detail(page: 1, pinned: true)))
+        #expect(view.renderedDetails.last?.comments.first?.isPinnedCopy == true)
     }
 }

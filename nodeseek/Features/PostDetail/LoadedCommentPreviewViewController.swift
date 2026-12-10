@@ -61,7 +61,7 @@ final class LoadedCommentPreviewViewController: UIViewController {
                 - PostDetailContentLayout.avatarSpacing,
             1
         )
-        let bodyHeight = estimatedTextHeight(comment.contentHTML, width: textWidth, font: UIFont.preferredFont(forTextStyle: .body))
+        let bodyHeight = estimatedTextHeight(comment.contentHTML, width: textWidth, font: AppTypography.commentBodyFont())
         let rawHeight = Layout.headerHeight + Layout.footerHeight + Layout.verticalChrome + bodyHeight
         let maximumHeight = max(Layout.minimumHeight, floor(containerHeight * Layout.maximumHeightRatio))
         return CGSize(
@@ -131,9 +131,6 @@ final class LoadedCommentPreviewViewController: UIViewController {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
-            footerStack.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
-        }
         guard previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
         applyCurrentTheme()
     }
@@ -183,7 +180,7 @@ final class LoadedCommentPreviewViewController: UIViewController {
         revealButton.titleLabel?.adjustsFontSizeToFitWidth = true
         revealButton.titleLabel?.minimumScaleFactor = 0.85
 
-        footerStack.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        footerStack.axis = .horizontal
         footerStack.alignment = .fill
         footerStack.distribution = .fillEqually
         footerStack.spacing = 10

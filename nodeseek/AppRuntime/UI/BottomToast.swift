@@ -14,14 +14,16 @@ enum BottomToast {
         case success
         case failure
         case progress
+        case info
 
         var image: UIImage? {
+            if self == .info { return UIImage(systemName: "info.circle") }
             if self == .progress { return UIImage(systemName: "hourglass") }
             return UIImage(systemName: self == .success ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
         }
 
         var tintColor: UIColor {
-            if self == .progress { return .systemBackground }
+            if self == .progress || self == .info { return .systemBackground }
             return self == .success ? .systemGreen : .systemOrange
         }
     }
@@ -42,11 +44,16 @@ enum BottomToast {
         // 窗口安全区不包含 Tab 栏，需以当前页面可见的 Tab 栏顶部为基准。
         let bottomAnchor = visibleTabBar(from: sourceView)?.topAnchor
             ?? view.safeAreaLayoutGuide.bottomAnchor
+        // Tab 栏控制器在外层导航栈里，进入详情时 Tab 栏离开窗口，系统会移除和它的约束。
+        // 留一条低优先级的安全区约束兜底，否则提示失去竖直位置，会跑到屏幕顶部。
+        let fallbackBottom = toast.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12)
+        fallbackBottom.priority = .defaultLow
         NSLayoutConstraint.activate([
             toast.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
             toast.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
             toast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toast.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12)
+            toast.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            fallbackBottom
         ])
         UIAccessibility.post(notification: .announcement, argument: message)
 
@@ -89,6 +96,7 @@ enum BottomToast {
                tabBar.window === window,
                !tabBar.isHidden, tabBar.alpha > 0,
                tabBar.convert(tabBar.bounds, to: window).intersects(window.bounds) {
+                if #available(iOS 27.1, *), tabBar.traitCollection.verticalBarEdge != .unspecified { return nil }
                 return tabBar
             }
             responder = current.next
@@ -116,8 +124,7 @@ enum BottomToast {
 
         let label = UILabel()
         label.text = message
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = AppTypography.font(.footnote)
         label.textColor = .systemBackground
         label.numberOfLines = 0
         label.translatesAutoresizingMaskIntoConstraints = false

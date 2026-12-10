@@ -220,6 +220,7 @@ private final class UXAuditSpyPostDetailInteractor: PostDetailInteractorInput {
     func loadPostDetail() { loadPostDetail(page: 1) }
     func loadPostDetail(page: Int) { loadedPages.append(page) }
     func submitReply(content: String) {}
+    func setCommentPinned(_ pinned: Bool, commentID: Int) async throws {}
     func addFavorite() {}
     func removeFavorite() {}
     func addPostLike() {}
@@ -257,7 +258,7 @@ private final class UXAuditSpyPostDetailView: PostDetailViewProtocol {
     func render(detail: PostDetail) {}
     func refreshCurrentCommentPage(detail: PostDetail) {}
     func appendCommentPage(detail: PostDetail) {}
-    func updatePostBody(detail: PostDetail) {}
+    func updatePostReactions(detail: PostDetail) {}
     func updateAuthorRiskWarning(postID: String, isVisible: Bool) {}
     func updateCommentLike(commentID: String, count: Int?, isClicked: Bool) {}
     func updateCommentChickenLeg(commentID: String, count: Int?, isClicked: Bool) {}

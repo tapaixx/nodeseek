@@ -19,12 +19,16 @@ struct PostSummaryLayout: @unchecked Sendable {
         let specialFollowRules: [SpecialFollowKeywordRule]
         /// 搜索结果里要高亮的关键词；首页等普通列表为空。
         var searchHighlightTerms: [String] = []
+        var showsCategory = false
+        var compactsViewCount = false
 
         @MainActor
         static func current(
             width: CGFloat,
             traitCollection: UITraitCollection,
-            searchHighlightTerms: [String] = []
+            searchHighlightTerms: [String] = [],
+            showsCategory: Bool = false,
+            compactsViewCount: Bool = false
         ) -> Context {
             Context(
                 width: width,
@@ -32,7 +36,9 @@ struct PostSummaryLayout: @unchecked Sendable {
                 userInterfaceStyle: traitCollection.userInterfaceStyle,
                 displayScale: traitCollection.displayScale > 0 ? traitCollection.displayScale : UIScreen.main.scale,
                 specialFollowRules: SpecialFollowKeywordStore.shared.rules,
-                searchHighlightTerms: searchHighlightTerms
+                searchHighlightTerms: searchHighlightTerms,
+                showsCategory: showsCategory,
+                compactsViewCount: compactsViewCount
             )
         }
     }
@@ -52,6 +58,7 @@ struct PostSummaryLayout: @unchecked Sendable {
     let title: NSAttributedString
     let metadata: NSAttributedString
     let avatarFrame: CGRect?
+    let metadataAllowsWrapping: Bool
     let titleFrame: CGRect
     let metadataFrame: CGRect
     /// 行内容高度，不含分割线。
@@ -67,21 +74,6 @@ struct PostSummaryLayout: @unchecked Sendable {
             UITraitCollection(userInterfaceStyle: context.userInterfaceStyle),
             UITraitCollection(displayScale: context.displayScale)
         ])
-        var title = NSAttributedString()
-        var metadata = NSAttributedString()
-        traits.performAsCurrent {
-            title = PostSummaryText.titleAttributedText(
-                for: item.post,
-                isVisited: item.isVisited,
-                specialFollowRules: context.specialFollowRules,
-                searchHighlightTerms: context.searchHighlightTerms
-            )
-            metadata = PostSummaryText.metadataAttributedText(
-                for: item.post,
-                specialFollowRules: context.specialFollowRules
-            )
-        }
-
         let inset = Metrics.contentInset
         let hasAvatar = AuthorDisplayPolicy.isDisplayable(item.post.authorName)
         let avatarSize = PostListCellStyle.Avatar.size
@@ -91,6 +83,28 @@ struct PostSummaryLayout: @unchecked Sendable {
         let textX = avatarFrame.map { $0.maxX + PostListCellStyle.Layout.horizontalSpacing } ?? inset.left
         let textWidth = max(0, context.width - textX - inset.right)
 
+        // 阅读类文字只跟随 App 内字号设置，不随系统字号缩放，与热榜、详情保持一致。
+        let font = AppTypography.listMetadataFont(pointOffset: context.pointOffset)
+        let category = context.showsCategory ? categoryText(item.post.nodeName, font: font) : nil
+        let separator = NSAttributedString(string: "  ", attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel])
+        let categoryWidth = category.map { ceil($0.size().width + separator.size().width) + 1 } ?? 0
+        let availableWidth = category != nil || context.compactsViewCount ? max(0, textWidth - categoryWidth) : .infinity
+        var title = NSAttributedString()
+        var metadata = NSAttributedString()
+        traits.performAsCurrent {
+            title = PostSummaryText.titleAttributedText(
+                for: item.post,
+                isVisited: item.isVisited,
+                specialFollowRules: context.specialFollowRules,
+                searchHighlightTerms: context.searchHighlightTerms,
+                font: AppTypography.listTitleFont(pointOffset: context.pointOffset)
+            )
+            metadata = PostSummaryText.metadataAttributedText(
+                for: item.post, specialFollowRules: context.specialFollowRules,
+                font: font, availableWidth: availableWidth, compactsViewCount: context.compactsViewCount
+            )
+        }
+
         let titleHeight = pixelCeil(
             measurable(title).boundingRect(
                 with: CGSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude),
@@ -99,23 +113,22 @@ struct PostSummaryLayout: @unchecked Sendable {
             ).height,
             scale: context.displayScale
         )
-        // 元信息只显示一行，按不限宽测出单行高度。
+        let titleFrame = CGRect(x: textX, y: inset.top, width: textWidth, height: titleHeight)
+        let rowTop = titleFrame.maxY + Metrics.verticalSpacing
+        if let category {
+            let line = NSMutableAttributedString(attributedString: metadata)
+            let fitsInline = ceil(metadata.size().width) <= availableWidth
+            line.append(fitsInline ? separator : NSAttributedString(string: "\n", attributes: [.font: font]))
+            line.append(category)
+            metadata = line
+        }
         let metadataHeight = pixelCeil(
             measurable(metadata).boundingRect(
-                with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                context: nil
-            ).height,
-            scale: context.displayScale
+                with: CGSize(width: category == nil ? .greatestFiniteMagnitude : max(1, textWidth), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil
+            ).height, scale: context.displayScale
         )
-
-        let titleFrame = CGRect(x: textX, y: inset.top, width: textWidth, height: titleHeight)
-        let metadataFrame = CGRect(
-            x: textX,
-            y: titleFrame.maxY + Metrics.verticalSpacing,
-            width: textWidth,
-            height: metadataHeight
-        )
+        let metadataFrame = CGRect(x: textX, y: rowTop, width: textWidth, height: metadataHeight)
         let contentBottom = max(avatarFrame?.maxY ?? 0, metadataFrame.maxY)
 
         return PostSummaryLayout(
@@ -124,10 +137,18 @@ struct PostSummaryLayout: @unchecked Sendable {
             title: title,
             metadata: metadata,
             avatarFrame: avatarFrame,
+            metadataAllowsWrapping: category != nil,
             titleFrame: titleFrame,
             metadataFrame: metadataFrame,
             height: contentBottom + inset.bottom
         )
+    }
+
+    private static func categoryText(_ rawName: String?, font: UIFont) -> NSAttributedString? {
+        guard let name = rawName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        let category = PostListCategory.allCases.first { $0.title == name || $0.rawValue == name.lowercased() }
+        let title = category.map { NSLocalizedString($0.title, tableName: "Search", comment: "") } ?? name
+        return NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: UIColor.secondaryLabel])
     }
 
     /// 符号附件片段没有字体属性，UILabel 会用默认 17pt 字体参与行高计算；
@@ -143,7 +164,7 @@ struct PostSummaryLayout: @unchecked Sendable {
         return mutable
     }
 
-    private static let labelDefaultFont = UIFont.systemFont(ofSize: 17)
+    private static let labelDefaultFont = AppTypography.font(exactPointSize: 17)
 
     private static func pixelCeil(_ value: CGFloat, scale: CGFloat) -> CGFloat {
         ceil(value * scale) / scale

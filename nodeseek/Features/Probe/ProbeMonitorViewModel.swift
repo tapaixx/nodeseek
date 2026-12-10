@@ -1,10 +1,26 @@
 import UIKit
 
 extension ProbeFetchError {
-    var message: String {
+    func message(forAdapter adapterID: String? = nil) -> String {
+        if adapterID == "komari" {
+            switch self {
+            case .privateSite:
+                return NSLocalizedString("私有面板需要 API Key。请编辑探针并填写 Key。", tableName: "Probe", comment: "")
+            case .unauthorized:
+                return NSLocalizedString("API Key 无效或权限不足，请更换后重试。", tableName: "Probe", comment: "")
+            default:
+                break
+            }
+        }
         switch self {
         case .privateSite: return "面板未对游客公开，无法读取。请在面板后台开启公开访问（Komari 为关闭“私有站点”）。"
-        case .unauthorized: return "面板需要登录或登录已过期。极简探针可在编辑页登录账户后重试。"
+        case .unauthorized:
+            if adapterID == "monitor" {
+                return "面板需要登录或登录已过期。极简探针可在编辑页登录账户后重试。"
+            }
+            return "面板拒绝访问，可能未对游客公开。"
+        case .credentialUnavailable:
+            return NSLocalizedString("无法读取或更新本机探针凭据，请重试。", tableName: "Probe", comment: "")
         case .humanVerification: return "面板开启了人机验证，App 无法读取。请在面板后台关闭人机验证。"
         case .nodeNotFound: return "节点不存在或对游客隐藏。"
         case .unsupported: return "面板版本过旧或类型不匹配，暂不支持。"
@@ -213,7 +229,7 @@ final class ProbeMonitorViewModel {
     /// 当前卡片对应的失败说明。其它探针的失败留在各自卡片上。
     var selectedErrorMessage: String? {
         guard let id = selectedInstance?.id else { return nil }
-        return states[id]?.lastError?.message
+        return states[id]?.lastError?.message(forAdapter: selectedInstance?.adapterID)
     }
 
     var failedInstances: [(ProbeInstance, ProbeFetchError)] {
@@ -228,14 +244,16 @@ final class ProbeMonitorViewModel {
     }
 
     /// 删掉本机的探针配置和缓存。存储变更会通知列表页切到剩下的第一张。
-    func deleteInstance(id: UUID) async {
-        guard let instance = store.instance(id: id) else { return }
+    @discardableResult
+    func deleteInstance(id: UUID) async -> Bool {
+        guard let instance = store.instance(id: id) else { return true }
         if instance.adapterID == "monitor", instance.requiresAuthentication == true {
             do { try KeychainProbeSessionStore.shared.remove(instanceID: id, baseURL: instance.baseURL) }
-            catch { return }
+            catch { return false }
         }
-        store.remove(id: id)
+        guard store.remove(id: id) else { return false }
         await service.forget(instanceID: id)
+        return true
     }
 
     func entry(id: String) -> ProbeListEntry? {

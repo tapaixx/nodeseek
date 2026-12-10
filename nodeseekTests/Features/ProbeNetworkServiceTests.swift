@@ -111,8 +111,9 @@ private final class ProbeNetworkURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-private actor ProbeNetworkPreviewService: ProbeFetching {
-    func testConnection(baseURL: URL, adapterID: String) async throws -> ProbeConnectionInfo { ProbeConnectionInfo(version: nil, nodes: []) }
+@MainActor
+private final class ProbeNetworkPreviewService: ProbeFetching {
+    func testConnection(baseURL: URL, adapterID: String, apiKey: String?) async throws -> ProbeConnectionInfo { ProbeConnectionInfo(version: nil, nodes: []) }
     func snapshot(for instance: ProbeInstance, reloadNodes: Bool) async throws -> ProbeSnapshot {
         ProbeSnapshot(nodes: [ProbeNode(id: "1", name: "洛杉矶 · VPS", cpuCores: 2, weight: 0)], statuses: ["1": ProbeStatus(nodeID: "1", online: true, sampledAt: Date(), metrics: ProbeMetrics(cpuPercent: 12))], fetchedAt: Date())
     }

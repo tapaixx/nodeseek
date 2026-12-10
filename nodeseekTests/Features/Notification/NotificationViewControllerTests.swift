@@ -98,6 +98,84 @@ struct NotificationViewControllerTests {
         #expect(type(of: validCell) != UITableViewCell.self)
     }
 
+    @Test(arguments: [false, true])
+    func markAllClearsEachSuccessfulCategoryFromTheMentionsTab(replyFails: Bool) async throws {
+        let unread = NodeSeekNotificationUnreadCount(message: 2, atMe: 1, reply: 1, all: 4)
+        let client = StubNotificationViewClient(unreadCount: unread, failingBulkTab: replyFails ? .reply : nil)
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.control.titleForSegment(at: 2) == "私信 2" }
+
+        try screen.tapMarkAll()
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+        #expect(screen.control.titleForSegment(at: 0) == "@我")
+        #expect(screen.control.titleForSegment(at: 1) == (replyFails ? "回复主题 1" : "回复主题"))
+        #expect(screen.control.titleForSegment(at: 2) == "私信")
+    }
+
+    @Test func markAllSubmitsOnlyCategoriesWithServerUnread() async throws {
+        // 本地显示 @我 1，服务端实际只有私信 1：以服务端为准
+        let local = NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1)
+        let server = NodeSeekNotificationUnreadCount(message: 1, atMe: 0, reply: 0, all: 1)
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(unreadCount: local, unreadLoads: counts)
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        await counts.complete(id: try await nextLoadID(in: counts), returning: local)
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我 1" }
+
+        try screen.tapMarkAll()
+        await counts.complete(id: try await nextLoadID(in: counts), returning: server)
+        let afterRead = try await nextLoadID(in: counts)
+        #expect(await client.markAllTabs() == [.message])
+        await counts.complete(id: afterRead, returning: .zero)
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+    }
+
+    @Test(arguments: [false, true])
+    func markAllSubmitsEveryCategoryWhenServerCountIsZeroOrUnavailable(queryFails: Bool) async throws {
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(unreadCount: .zero, unreadLoads: counts)
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        await counts.complete(id: try await nextLoadID(in: counts), returning: .zero)
+
+        try screen.tapMarkAll()
+        let preCheck = try await nextLoadID(in: counts)
+        if queryFails {
+            await counts.fail(id: preCheck)
+        } else {
+            await counts.complete(id: preCheck, returning: .zero)
+        }
+        let afterRead = try await nextLoadID(in: counts)
+        #expect(await client.markAllTabs() == [.atMe, .reply, .message])
+        await counts.complete(id: afterRead, returning: .zero)
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+    }
+
+    @Test func oldRefreshCannotRestoreBadgeAfterMarkAllRead() async throws {
+        let one = NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1)
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(unreadCount: one, unreadLoads: counts)
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        let initial = try await nextLoadID(in: counts)
+        await counts.complete(id: initial, returning: one)
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我 1" }
+
+        screen.refresh()
+        let older = try await nextLoadID(in: counts)
+        try screen.tapMarkAll()
+        let preCheck = try await nextLoadID(in: counts, excluding: [older])
+        await counts.complete(id: preCheck, returning: one)
+        let afterRead = try await nextLoadID(in: counts, excluding: [older])
+        await counts.complete(id: afterRead, returning: .zero)
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我" }
+        await counts.complete(id: older, returning: one)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(screen.control.titleForSegment(at: 0) == "@我")
+    }
+
     @Test func olderRefreshDoesNotReplaceNewerRows() async throws {
         let loads = NotificationLoadQueue<[NodeSeekNotificationRecord]>()
         let client = StubNotificationViewClient(unreadCount: .zero, atMeLoads: loads)
@@ -223,8 +301,214 @@ struct NotificationViewControllerTests {
         #expect(rollbackButton.isHidden == false)
     }
 
+    @Test func failedReadWhenOpeningNotificationLeavesRowAvailableToRetry() async throws {
+        let one = NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1)
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(
+            unreadCount: one, unreadLoads: counts,
+            atMeRecords: [makeNotificationRecord(id: 11, viewed: 0)],
+            markViewedError: URLError(.badServerResponse)
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        let initial = try await nextLoadID(in: counts)
+        await counts.complete(id: initial, returning: one)
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 && screen.control.titleForSegment(at: 0) == "@我 1" }
+
+        let index = IndexPath(row: 0, section: 0)
+        screen.controller.tableView(screen.table, didSelectRowAt: index)
+        let afterFailure = try await nextLoadID(in: counts)
+        await counts.complete(id: afterFailure, returning: one)
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我 1" }
+        let cell = screen.controller.tableView(screen.table, cellForRowAt: index)
+        let retry = try #require(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button"))
+        #expect(!retry.isHidden)
+    }
+
+    @Test func openingUnreadMentionMarksOtherUnreadMentionsInSamePost() async throws {
+        // 同帖被 @ 两次，另有一条其他帖子的未读：只清同帖的两条
+        let records = [
+            makeNotificationRecord(id: 201, viewed: 0),
+            makeNotificationRecord(id: 202, viewed: 0, postID: 999),
+            makeNotificationRecord(id: 203, viewed: 0),
+            makeNotificationRecord(id: 204, viewed: 1)
+        ]
+        let client = StubNotificationViewClient(
+            unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 3, reply: 0, all: 3),
+            atMeRecords: records
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 4 }
+        screen.controller.tableView(screen.table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        try await waitUntilAsync {
+            await client.markViewedCalls() == [StubNotificationViewClient.MarkViewedCall(ids: [201, 203], tab: .atMe)]
+        }
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我 1" }
+    }
+
+    @Test func cancelledRequestDoesNotStopRemainingCategories() async throws {
+        let unread = NodeSeekNotificationUnreadCount(message: 1, atMe: 1, reply: 1, all: 3)
+        let client = StubNotificationViewClient(
+            unreadCount: unread, failingBulkTab: .atMe, bulkError: URLError(.cancelled)
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.control.titleForSegment(at: 2) == "私信 1" }
+
+        try screen.tapMarkAll()
+        try await waitUntilAsync { await client.markAllTabs() == [.atMe, .reply, .message] }
+        try await waitUntil { screen.markAllButton?.isEnabled == true && screen.control.titleForSegment(at: 2) == "私信" }
+        let toast = try #require(screen.window.subviews.first { $0.accessibilityIdentifier == BottomToast.accessibilityIdentifier })
+        let labels = toast.subviews.compactMap { ($0 as? UILabel)?.text }
+        let text = try #require(labels.first)
+        #expect(text.contains("cancelled · NSURLErrorDomain -999"))
+        #expect(text.contains("[#"))
+    }
+
+    @Test func markAllFailureClearedOnServerShowsSuccess() async throws {
+        let unread = NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1)
+        let client = StubNotificationViewClient(
+            unreadCount: unread, atMeRecords: [makeNotificationRecord(id: 7, viewed: 0)],
+            failingBulkTab: .atMe, failsAfterServerApplied: true
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 && screen.control.titleForSegment(at: 0) == "@我 1" }
+
+        try screen.tapMarkAll()
+        try await waitUntil { screen.markAllButton?.isEnabled == true && screen.control.titleForSegment(at: 0) == "@我" }
+        let toast = try #require(screen.window.subviews.first { $0.accessibilityIdentifier == BottomToast.accessibilityIdentifier })
+        let labels = toast.subviews.compactMap { ($0 as? UILabel)?.text }
+        #expect(labels.first == "已全部标为已读")
+        let cell = screen.controller.tableView(screen.table, cellForRowAt: IndexPath(row: 0, section: 0))
+        #expect(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button")?.isHidden != false)
+    }
+
+    @Test func openingNotificationWithUnconfirmedReadClearedOnServerMarksRowRead() async throws {
+        // #24：进帖时已读请求报错，但服务端其实已处理，行内红点不应残留
+        let client = StubNotificationViewClient(
+            unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1),
+            atMeRecords: [makeNotificationRecord(id: 9, viewed: 0)],
+            markViewedError: URLError(.cancelled),
+            failsAfterServerApplied: true
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 && screen.control.titleForSegment(at: 0) == "@我 1" }
+
+        let index = IndexPath(row: 0, section: 0)
+        screen.controller.tableView(screen.table, didSelectRowAt: index)
+        try await waitUntilAsync { await client.markViewedCallCount() == 1 }
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我" }
+        let cell = screen.controller.tableView(screen.table, cellForRowAt: index)
+        #expect(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button")?.isHidden != false)
+    }
+
+    @Test func markAllAlsoSubmitsCategoryWhoseCachedRowsAreUnread() async throws {
+        // 服务端 @我 计数已为 0，但本地列表仍显示未读行：一并提交，避免切回后红点还在
+        let server = NodeSeekNotificationUnreadCount(message: 1, atMe: 0, reply: 0, all: 1)
+        let client = StubNotificationViewClient(
+            unreadCount: server, atMeRecords: [makeNotificationRecord(id: 21, viewed: 0)]
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 && screen.control.titleForSegment(at: 2) == "私信 1" }
+
+        try screen.tapMarkAll()
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+        #expect(await client.markAllTabs() == [.atMe, .message])
+        let cell = screen.controller.tableView(screen.table, cellForRowAt: IndexPath(row: 0, section: 0))
+        let button = try #require(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button"))
+        #expect(button.isHidden)
+    }
+
+    @Test func lateListResponseCannotRestoreConfirmedReadRow() async throws {
+        let loads = NotificationLoadQueue<[NodeSeekNotificationRecord]>()
+        let client = StubNotificationViewClient(
+            unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1), atMeLoads: loads
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        await loads.complete(id: try await nextLoadID(in: loads), returning: [makeNotificationRecord(id: 31, viewed: 0)])
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 }
+
+        // 列表刷新先发出，已读确认后旧结果才返回
+        screen.refresh()
+        let stale = try await nextLoadID(in: loads)
+        screen.controller.tableView(screen.table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        try await waitUntilAsync { await client.markViewedCallCount() == 1 }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await loads.complete(id: stale, returning: [makeNotificationRecord(id: 31, viewed: 0)])
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let cell = screen.controller.tableView(screen.table, cellForRowAt: IndexPath(row: 0, section: 0))
+        let button = try #require(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button"))
+        #expect(button.isHidden)
+    }
+
+    @Test func openingReadMentionStillMarksOtherUnreadMentionsInSamePost() async throws {
+        let client = StubNotificationViewClient(
+            unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1),
+            atMeRecords: [makeNotificationRecord(id: 41, viewed: 1), makeNotificationRecord(id: 42, viewed: 0)]
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 2 }
+        screen.controller.tableView(screen.table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        try await waitUntilAsync {
+            await client.markViewedCalls() == [StubNotificationViewClient.MarkViewedCall(ids: [42], tab: .atMe)]
+        }
+    }
+
+    @Test(arguments: [NodeSeekNotificationTab.atMe, .reply])
+    func openingNotificationMarksPairedRecordOfSameComment(from tab: NodeSeekNotificationTab) async throws {
+        // 同一条评论同时产生 @ 和回复两条通知；同帖其他楼层的通知保持未读
+        let atMe = [makeNotificationRecord(id: 51, viewed: 0, commentID: 700)]
+        let replies = [
+            makeNotificationRecord(id: 61, viewed: 0, commentID: 700),
+            makeNotificationRecord(id: 62, viewed: 0, commentID: 701)
+        ]
+        let client = StubNotificationViewClient(
+            unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 2, all: 3),
+            atMeRecords: atMe, replyRecords: replies
+        )
+        let screen = try makeNotificationScreen(client: client, initialTab: tab)
+        defer { screen.window.isHidden = true }
+        try await waitUntil {
+            screen.table.numberOfRows(inSection: 0) > 0 && screen.control.titleForSegment(at: 1) == "回复主题 2"
+        }
+        screen.controller.tableView(screen.table, didSelectRowAt: IndexPath(row: 0, section: 0))
+
+        let expected: Set<StubNotificationViewClient.MarkViewedCall> = tab == .atMe
+            ? [.init(ids: [51], tab: .atMe), .init(ids: [61], tab: .reply)]
+            // 同帖两条回复属同一分类，按同帖规则一起清；配对只额外清同评论的 @
+            : [.init(ids: [61, 62], tab: .reply), .init(ids: [51], tab: .atMe)]
+        try await waitUntilAsync { await Set(client.markViewedCalls()) == expected }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(await client.markViewedCallCount() == 2)
+    }
+
+    @Test func foregroundPushRefreshesVisibleListAndCount() async throws {
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(
+            unreadCount: .zero, unreadLoads: counts, atMeRecords: [makeNotificationRecord(id: 71, viewed: 0)]
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        await counts.complete(id: try await nextLoadID(in: counts), returning: .zero)
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 }
+        #expect(await client.loadedTabs() == [.atMe])
+
+        NotificationCenter.default.post(name: .nodeSeekRemoteNotificationDidArrive, object: nil)
+        let afterPush = try await nextLoadID(in: counts)
+        await counts.complete(id: afterPush, returning: NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1))
+        try await waitUntil { screen.control.titleForSegment(at: 0) == "@我 1" }
+        #expect(await client.loadedTabs() == [.atMe, .atMe])
+    }
+
     @Test func openingUnreadReplyMarksOnlyThatRowViewed() async throws {
-        let records = [makeNotificationRecord(id: 101, viewed: 0), makeNotificationRecord(id: 102, viewed: 0)]
+        let records = [makeNotificationRecord(id: 101, viewed: 0), makeNotificationRecord(id: 102, viewed: 0, postID: 999)]
         let client = StubNotificationViewClient(
             unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 0, reply: 2, all: 2),
             replyRecords: records
@@ -245,220 +529,71 @@ struct NotificationViewControllerTests {
         }
     }
 
-    @Test func selectingUnreadMessageConversationMarksMessageViewedBeforeOpeningConversation() async throws {
+    @Test(arguments: [false, true], [false, true])
+    func selectingConversationOpensNativeChatWithoutPreemptiveMark(inTabs: Bool, chattingWithSelf: Bool) async throws {
+        let peer = chattingWithSelf ? 31037 : 14496
         let client = StubNotificationViewClient(
             unreadCount: NodeSeekNotificationUnreadCount(message: 1, atMe: 0, reply: 0, all: 1),
             messageRecords: [
                 NodeSeekMessageConversationRecord(
-                    receiverID: 31037,
-                    senderID: 14496,
-                    maxID: 920,
-                    content: "hello",
-                    createdAt: Date(timeIntervalSince1970: 1_000),
-                    viewed: 0,
-                    senderName: "kiya",
-                    receiverName: "mistj"
+                    receiverID: 31037, senderID: peer, maxID: 920, content: "hello",
+                    createdAt: Date(timeIntervalSince1970: 1_000), viewed: 0, senderName: "林舟",
+                    receiverName: chattingWithSelf ? "林舟" : "我"
                 )
             ]
         )
-        let publishedUnreadCounts = PublishedUnreadCounts()
-        let observer = NotificationCenter.default.addObserver(
-            forName: .nodeSeekNotificationUnreadCountDidUpdate,
-            object: nil,
-            queue: .main
-        ) { notification in
-            guard let unreadCount = NodeSeekNotificationUnreadCountEvent.unreadCount(from: notification) else { return }
-            Task { @MainActor in
-                publishedUnreadCounts.append(unreadCount)
-            }
-        }
-        defer {
-            NotificationCenter.default.removeObserver(observer)
-        }
         let accountStore = makeCurrentAccountStore()
         await accountStore.save(AccountResponse(
-            displayName: "mistj", isLoggedIn: true, avatarURL: nil,
-            profileURL: URL(string: "https://www.nodeseek.com/space/31037"), stats: []
+            displayName: "我", isLoggedIn: true, profileURL: URL(string: "https://www.nodeseek.com/space/31037")
         ))
-        let viewController = NotificationViewController(client: client, currentAccountStore: accountStore)
+        let messages = StubDirectMessageLoader()
+        let viewController = NotificationViewController(
+            initialTab: .message, client: client, currentAccountStore: accountStore, directMessages: messages
+        )
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let navigationController = UINavigationController(rootViewController: viewController)
+        let root: UIViewController
+        if inTabs {
+            let tabs = UITabBarController()
+            tabs.viewControllers = [UIViewController(), viewController]
+            tabs.selectedIndex = 1
+            root = tabs
+        } else {
+            root = viewController
+        }
+        let navigationController = UINavigationController(rootViewController: root)
+        root.navigationItem.title = "用户主页"
+        root.navigationItem.backButtonTitle = "林舟"
         window.rootViewController = navigationController
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 
-        viewController.loadViewIfNeeded()
-        try await waitUntil {
-            publishedUnreadCounts.values.contains(
-                NodeSeekNotificationUnreadCount(message: 1, atMe: 0, reply: 0, all: 1)
-            )
-        }
         let tableView = try #require(viewController.view.firstSubview(of: UITableView.self))
-        let segmentedControl = try #require(viewController.view.firstSubview(of: UISegmentedControl.self))
-        segmentedControl.selectedSegmentIndex = NodeSeekNotificationTab.message.rawValue
-        segmentedControl.sendActions(for: .valueChanged)
-
-        try await waitUntil {
-            tableView.numberOfRows(inSection: 0) == 1
-                && segmentedControl.titleForSegment(at: NodeSeekNotificationTab.message.rawValue) == "私信 1"
-        }
-
+        try await waitUntil { tableView.numberOfRows(inSection: 0) == 1 }
         viewController.tableView(tableView, didSelectRowAt: IndexPath(row: 0, section: 0))
-
-        try await waitUntilAsync {
-            await client.markViewedCalls() == [
-                StubNotificationViewClient.MarkViewedCall(ids: [920], tab: .message)
-            ]
-        }
-        try await waitUntil {
-            segmentedControl.titleForSegment(at: NodeSeekNotificationTab.message.rawValue) == "私信"
-        }
-        try await waitUntil {
-            publishedUnreadCounts.values.last == .zero
-        }
-        try await waitUntil { navigationController.topViewController is MessageConversationViewController }
+        try await waitUntil { navigationController.topViewController is DirectMessageViewController }
+        #expect((navigationController.topViewController as? DirectMessageViewController)?.peerID == peer)
+        #expect(root.navigationItem.backButtonDisplayMode == .minimal)
+        #expect(await client.markViewedCalls().isEmpty)
+        messages.canFinish = true
     }
+
 }
 
-@MainActor
-private final class PublishedUnreadCounts {
-    private(set) var values: [NodeSeekNotificationUnreadCount] = []
-
-    func append(_ unreadCount: NodeSeekNotificationUnreadCount) {
-        values.append(unreadCount)
-    }
-}
-
-private func makeNotificationRecord(id: Int, viewed: Int) -> NodeSeekNotificationRecord {
+private func makeNotificationRecord(
+    id: Int, viewed: Int, postID: Int = 763505, commentID: Int = 10503771
+) -> NodeSeekNotificationRecord {
     NodeSeekNotificationRecord(
         id: id,
         viewed: viewed,
-        commentID: 10503771,
+        commentID: commentID,
         floorID: 11,
         createdAt: Date(timeIntervalSince1970: 1_000),
         commenterID: 24060,
         title: "通知标题",
-        postID: 763505,
+        postID: postID,
         firstCommentID: 10501640,
         commenterName: "kiya"
     )
-}
-
-private func makeCurrentAccountStore() -> CurrentAccountStore {
-    let suiteName = "notification-view-controller-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suiteName)!
-    defaults.removePersistentDomain(forName: suiteName)
-    return CurrentAccountStore(userDefaults: defaults, storageKey: "account")
-}
-
-private actor StubNotificationViewClient: NodeSeekNotificationClientProtocol {
-    struct MarkViewedCall: Equatable {
-        let ids: [Int]
-        let tab: NodeSeekNotificationTab
-    }
-
-    private var unreadCount: NodeSeekNotificationUnreadCount
-    private let atMeRecords: [NodeSeekNotificationRecord]
-    private let replyRecords: [NodeSeekNotificationRecord]
-    private let messageRecords: [NodeSeekMessageConversationRecord]
-    private let markViewedError: Error?
-    private let atMeLoads: NotificationLoadQueue<[NodeSeekNotificationRecord]>?
-    private let replyLoads: NotificationLoadQueue<[NodeSeekNotificationRecord]>?
-    private let messageLoads: NotificationLoadQueue<[NodeSeekMessageConversationRecord]>?
-    private var loadedTabValues: [NodeSeekNotificationTab] = []
-    private var markViewedCallValues: [MarkViewedCall] = []
-
-    init(
-        unreadCount: NodeSeekNotificationUnreadCount,
-        atMeRecords: [NodeSeekNotificationRecord] = [],
-        replyRecords: [NodeSeekNotificationRecord] = [],
-        messageRecords: [NodeSeekMessageConversationRecord] = [],
-        markViewedError: Error? = nil,
-        atMeLoads: NotificationLoadQueue<[NodeSeekNotificationRecord]>? = nil,
-        replyLoads: NotificationLoadQueue<[NodeSeekNotificationRecord]>? = nil,
-        messageLoads: NotificationLoadQueue<[NodeSeekMessageConversationRecord]>? = nil
-    ) {
-        self.unreadCount = unreadCount
-        self.atMeRecords = atMeRecords
-        self.replyRecords = replyRecords
-        self.messageRecords = messageRecords
-        self.markViewedError = markViewedError
-        self.atMeLoads = atMeLoads
-        self.replyLoads = replyLoads
-        self.messageLoads = messageLoads
-    }
-
-    func loadedTabs() -> [NodeSeekNotificationTab] { loadedTabValues }
-
-    func markViewedCallCount() -> Int {
-        markViewedCallValues.count
-    }
-
-    func markViewedCalls() -> [MarkViewedCall] {
-        markViewedCallValues
-    }
-
-    func loadUnreadCount() async throws -> NodeSeekNotificationUnreadCount {
-        unreadCount
-    }
-
-    func loadAtMe() async throws -> [NodeSeekNotificationRecord] {
-        loadedTabValues.append(.atMe)
-        if let atMeLoads { return try await atMeLoads.load() }
-        return atMeRecords
-    }
-
-    func loadReplies() async throws -> [NodeSeekNotificationRecord] {
-        loadedTabValues.append(.reply)
-        if let replyLoads { return try await replyLoads.load() }
-        return replyRecords
-    }
-
-    func loadMessageConversations() async throws -> [NodeSeekMessageConversationRecord] {
-        loadedTabValues.append(.message)
-        if let messageLoads { return try await messageLoads.load() }
-        return messageRecords
-    }
-
-    func markViewed(ids: [Int], tab: NodeSeekNotificationTab) async throws {
-        markViewedCallValues.append(MarkViewedCall(ids: ids, tab: tab))
-        if let markViewedError {
-            throw markViewedError
-        }
-        unreadCount.decrement(for: tab, by: ids.count)
-    }
-
-    func markAllViewed(tab: NodeSeekNotificationTab) async throws {
-        unreadCount.setCount(0, for: tab)
-    }
-}
-
-private actor NotificationLoadQueue<Value: Sendable> {
-    private var nextID = 0
-    private var pending: [Int: CheckedContinuation<Value, Error>] = [:]
-
-    func load() async throws -> Value {
-        try await withCheckedThrowingContinuation { continuation in
-            nextID += 1
-            pending[nextID] = continuation
-        }
-    }
-
-    func pendingIDs() -> Set<Int> { Set(pending.keys) }
-
-    func complete(id: Int, returning value: Value) {
-        pending.removeValue(forKey: id)?.resume(returning: value)
-    }
-
-    func fail(id: Int) {
-        pending.removeValue(forKey: id)?.resume(throwing: URLError(.badServerResponse))
-    }
-
-    func finishAll(returning value: Value) {
-        let continuations = Array(pending.values)
-        pending.removeAll()
-        for continuation in continuations { continuation.resume(returning: value) }
-    }
 }
 
 private func nextLoadID<Value: Sendable>(
@@ -475,6 +610,14 @@ private struct NotificationScreen {
     let controller: NotificationViewController
     let table: UITableView
     let control: UISegmentedControl
+
+    var markAllButton: UIBarButtonItem? { controller.navigationItem.rightBarButtonItems?.first }
+
+    func tapMarkAll() throws {
+        let button = try #require(markAllButton)
+        let action = try #require(button.action)
+        try #require(UIApplication.shared.sendAction(action, to: button.target, from: button, for: nil))
+    }
 
     func select(_ tab: NodeSeekNotificationTab) {
         control.selectedSegmentIndex = tab.rawValue
@@ -521,14 +664,6 @@ private func makeMessageRecord() -> NodeSeekMessageConversationRecord {
 }
 
 private extension UIView {
-    func notificationTestView(identifier: String) -> UIView? {
-        if accessibilityIdentifier == identifier { return self }
-        for subview in subviews {
-            if let match = subview.notificationTestView(identifier: identifier) { return match }
-        }
-        return nil
-    }
-
     func firstSubview<View: UIView>(of type: View.Type) -> View? {
         if let view = self as? View {
             return view
@@ -569,24 +704,4 @@ private func waitUntil(
         waited += step
     }
     throw NotificationTestError.timedOut
-}
-
-private func waitUntilAsync(
-    timeoutNanoseconds: UInt64 = 1_000_000_000,
-    condition: @escaping () async -> Bool
-) async throws {
-    let step: UInt64 = 25_000_000
-    var waited: UInt64 = 0
-    while waited < timeoutNanoseconds {
-        if await condition() {
-            return
-        }
-        try await Task.sleep(nanoseconds: step)
-        waited += step
-    }
-    throw NotificationTestError.timedOut
-}
-
-private enum NotificationTestError: Error {
-    case timedOut
 }

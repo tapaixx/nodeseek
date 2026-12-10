@@ -146,7 +146,10 @@ private final class DetailTableCellView: UIView {
     ) {
         super.init(frame: .zero)
         backgroundColor = isHeader ? .secondarySystemBackground : .systemBackground
-        layer.borderColor = UIColor.separator.cgColor
+        if #available(iOS 17.0, *) {
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: Self, _) in cell.updateBorderColor() }
+        }
+        updateBorderColor()
         layer.borderWidth = 1 / max(traitCollection.displayScale, 2)
 
         let stack = UIStackView()
@@ -173,9 +176,7 @@ private final class DetailTableCellView: UIView {
             let label = UILabel()
             label.numberOfLines = 0
             label.lineBreakMode = .byCharWrapping
-            let font = isHeader
-                ? UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
-                : UIFont.preferredFont(forTextStyle: .subheadline)
+            let font = DetailTableLayout.font(isHeader: isHeader)
             let textColor = isHeader ? UIColor.label : UIColor.secondaryLabel
             if let links = cell?.links, links.isEmpty == false {
                 label.attributedText = Self.attributedText(
@@ -206,6 +207,17 @@ private final class DetailTableCellView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private func updateBorderColor() {
+        layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    }
+
+    @available(iOS, introduced: 2.0, deprecated: 17.0)
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if #available(iOS 17.0, *) { return }
+        updateBorderColor()
     }
 
     private static func attributedText(
@@ -387,6 +399,10 @@ extension DetailTableImageView: DetailPhotoThumbnailSource {
 }
 
 enum DetailTableLayout {
+    static func font(isHeader: Bool) -> UIFont {
+        AppTypography.font(basePointSize: 15, weight: isHeader ? .semibold : .regular)
+    }
+
     static let defaultRowHeight: CGFloat = 38
     static let imageHeight: CGFloat = 150
 
@@ -459,9 +475,7 @@ enum DetailTableLayout {
         let usableWidth = max(columnWidth - Layout.horizontalPadding, 1)
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineBreakMode = .byCharWrapping
-        let font = isHeader
-            ? UIFont.preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
-            : UIFont.preferredFont(forTextStyle: .subheadline)
+        let font = DetailTableLayout.font(isHeader: isHeader)
         let bounds = (text as NSString).boundingRect(
             with: CGSize(width: usableWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -477,12 +491,6 @@ enum DetailTableLayout {
     private static func resolvedWidth(_ width: CGFloat) -> CGFloat {
         guard width.isFinite, width > 0 else { return Layout.fallbackWidth }
         return width
-    }
-}
-
-private extension UIFont {
-    func withWeight(_ weight: UIFont.Weight) -> UIFont {
-        UIFont.systemFont(ofSize: pointSize, weight: weight)
     }
 }
 

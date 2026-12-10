@@ -44,11 +44,7 @@ final class TabBarCustomizeViewController: UIViewController {
         configuration.baseForegroundColor = .systemBackground
         configuration.cornerStyle = .capsule
         configuration.title = "开始使用"
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .systemFont(ofSize: 17, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 17, weight: .semibold))
         let button = UIButton(configuration: configuration)
         button.accessibilityIdentifier = "tab-customize-start-button"
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -140,9 +136,8 @@ final class TabBarCustomizeViewController: UIViewController {
     private func makeHeaderView() -> UIView {
         let leadLabel = UILabel()
         leadLabel.numberOfLines = 0
-        leadLabel.font = .preferredFont(forTextStyle: .subheadline)
+        leadLabel.font = AppTypography.font(.subheadline)
         leadLabel.textColor = .secondaryLabel
-        leadLabel.adjustsFontForContentSizeCategory = true
         let lead = "选出最常用的入口，放到底部一点即达。"
         leadLabel.text = mode == .onboarding ? "第 2 步，共 2 步\n\(lead)" : lead
 
@@ -197,7 +192,7 @@ final class TabBarCustomizeViewController: UIViewController {
 
     private func setupToast() {
         toastLabel.text = "底部最多 \(MainTabItem.maximumCount) 项"
-        toastLabel.font = .systemFont(ofSize: 14, weight: .medium)
+        toastLabel.font = AppTypography.font(basePointSize: 14, weight: .medium)
         toastLabel.textColor = .systemBackground
         toastLabel.backgroundColor = .label
         toastLabel.layer.cornerRadius = 17
@@ -261,7 +256,7 @@ final class TabBarCustomizeViewController: UIViewController {
 
         let label = UILabel()
         label.text = item.title
-        label.font = .systemFont(ofSize: 10, weight: .semibold)
+        label.font = AppTypography.font(exactPointSize: 10, weight: .semibold)
         label.textColor = isSelected ? .label : .secondaryLabel
         label.textAlignment = .center
         label.adjustsFontSizeToFitWidth = true
@@ -417,11 +412,10 @@ private final class TabItemCell: UITableViewCell {
         iconView.contentMode = .center
         iconView.tintColor = .label
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
-        titleLabel.font = .preferredFont(forTextStyle: .body)
-        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.font = AppTypography.font(.body)
 
         fixedLabel.text = "固定"
-        fixedLabel.font = .preferredFont(forTextStyle: .caption1)
+        fixedLabel.font = AppTypography.font(.caption1)
         fixedLabel.textColor = .secondaryLabel
         fixedLabel.backgroundColor = .tertiarySystemFill
         fixedLabel.layer.cornerRadius = 6

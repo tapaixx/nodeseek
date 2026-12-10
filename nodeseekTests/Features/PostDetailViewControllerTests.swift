@@ -687,7 +687,7 @@ struct PostDetailViewControllerTests {
         viewController.render(detail: detail)
         await waitForDetailContent(in: viewController, expectedRowCount: 1)
 
-        viewController.updatePostBody(detail: PostDetail(
+        viewController.updatePostReactions(detail: PostDetail(
             id: "703863",
             title: "详情标题",
             authorName: "ipv4",
@@ -1162,7 +1162,7 @@ struct PostDetailViewControllerTests {
         viewController.render(detail: makePageJumpDetail(page: 5))
         await waitForDetailContent(in: viewController)
 
-        #expect(viewController.testDetailRowKinds() == ["header", "entryHint", "postRepliesDivider", "comment"])
+        #expect(viewController.testDetailRowKinds() == ["header", "entryHint", "replyPagination", "comment"])
         #expect(viewController.entryHintPage == 5)
 
         // 跳页后的提示按钮原地回到第 1 页，不新开详情页。
@@ -1410,20 +1410,27 @@ struct PostDetailViewControllerTests {
 
     @Test func reactionCountsKeepAccessibleValuesAndHandlersOnReuse() throws {
         let cell = DetailFloorListCell(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
-        for compact in [true, false] {
+        for (liked, collected) in [(false, false), (true, false), (true, true), (true, false)] {
             cell.clear()
-            cell.compactCounts = compact
+            cell.compactCounts = true
             var taps: [String] = []
-            cell.addVotes(like: 12_345, chicken: 2, oppose: 1, liked: true, rewarded: true, opposed: true, isOwn: false,
+            cell.addVotes(like: liked ? 1 : 50, chicken: 2, oppose: 1, liked: liked, rewarded: true, opposed: true, isOwn: false,
                           onLike: { taps.append("like") }, onChicken: { taps.append("chicken") }, onOppose: { taps.append("oppose") })
-            cell.addAction("favorite", symbol: "star", count: 10, selected: true) { taps.append("favorite") }
-            for (key, value) in [("like", "12345"), ("chicken", "2"), ("oppose", "1"), ("favorite", "10")] {
+            cell.addAction("favorite", symbol: collected ? "star.fill" : "star", count: collected ? 1 : 50, selected: collected) {
+                taps.append("favorite")
+            }
+            let expected: [(String, String?, Bool)] = [
+                ("like", liked ? nil : "50", liked), ("chicken", "2", true),
+                ("oppose", "1", true), ("favorite", collected ? nil : "50", collected)
+            ]
+            for (key, value, selected) in expected {
                 let button = try #require(cell.contentView.allSubviews(of: UIButton.self).first {
                     $0.accessibilityLabel == DetailListStrings.text(key)
                 })
                 #expect(button.accessibilityValue == value)
+                #expect(button.accessibilityTraits.contains(.selected) == selected)
+                #expect(button.title(for: .normal) == value.map { " " + $0 })
                 #expect(button.image(for: .normal) != nil)
-                if key == "like" { #expect(button.title(for: .normal) == (compact ? " 1.2万" : " 12345")) }
                 button.sendActions(for: .touchUpInside)
             }
             #expect(taps == ["like", "chicken", "oppose", "favorite"])
@@ -2797,6 +2804,36 @@ struct PostDetailViewControllerTests {
         #expect(layout.height > 320)
     }
 
+    @Test func calloutRendersColoredTitleWithLocalizedDefault() async throws {
+        let appearance = DetailTextAppearance(width: 320, pointSize: 19, scale: 3, dark: false)
+        let request = DetailFloorRequest(
+            id: "callout", version: 1,
+            source: .init(html: "", visibleMarkdown: "> [!warning]\n> 默认标题\n\n> [!tip] 自定义标题\n> 正文"),
+            appearance: appearance, baseURL: NodeSeekSite.baseURL
+        )
+        let layout = await withCheckedContinuation { continuation in
+            _ = DetailFloorRenderer().start(request) { _, layout in continuation.resume(returning: layout) }
+        }
+        guard case .native(let blocks) = layout else {
+            Issue.record("提示块不应回退到网页正文")
+            return
+        }
+        let callouts = blocks.compactMap { block -> DetailDocument.Callout? in
+            if case .quote(_, let callout?) = block { callout } else { nil }
+        }
+        #expect(callouts == [.init(kind: .warning, title: ""), .init(kind: .tip, title: "自定义标题")])
+
+        let stack = DetailBlockStack()
+        stack.axis = .vertical
+        stack.appearance = appearance
+        stack.append(blocks, to: stack, width: 320)
+        let titles = stack.allSubviews(of: UILabel.self).filter { $0.accessibilityTraits.contains(.header) }
+        #expect(titles.map(\.text) == [DetailListStrings.text("callout-warning"), "自定义标题"])
+        #expect(titles.map(\.textColor) == [.systemOrange, .systemGreen])
+        // 标题与正文同样只跟随 App 字号，不再按系统字号缩放。
+        #expect(titles.allSatisfy { $0.font.pointSize == 19 && !$0.adjustsFontForContentSizeCategory })
+    }
+
     @Test(arguments: [false, true], [CGSize(width: 1200, height: 180), CGSize(width: 1200, height: 1800)])
     func loadedImageChangesTheHeightOfItsParent(quoted: Bool, original: CGSize) throws {
         let url = URL(string: "https://example.invalid/post.webp")!
@@ -2904,6 +2941,140 @@ struct PostDetailViewControllerTests {
     }
 
 
+}
+
+@MainActor
+@Suite(.serialized)
+struct ReplyStickerKeyboardTests {
+    @Test func growsToLimitAndRestoresFocusAndSelectionAfterPreview() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let detail = PostDetailViewController(presenter: SpyPostDetailPresenter(),
+                                              accountRefresher: StubPostDetailAccountRefresher(isLoggedIn: true))
+        let navigation = UINavigationController(rootViewController: detail)
+        window.rootViewController = navigation
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        try #require(await waitUntil { window.isKeyWindow && detail.view.window === window })
+
+        detail.render(detail: authorFilterDetail(comments: [], page: 1, nextPage: nil))
+        await waitForDetailContent(in: detail)
+        if detail.usesVerticalBar {
+            #expect(detail.navigationItem.rightBarButtonItems?.contains(detail.verticalReplyBarItem) == true)
+            detail.replyButtonTapped()
+        } else {
+            detail.replyButton.sendActions(for: .touchUpInside)
+        }
+        let text = detail.replyTextView
+        try #require(await waitUntil { text.isFirstResponder })
+        window.layoutIfNeeded()
+        let shortHeight = text.bounds.height
+        text.insertText(String(repeating: "换行并预览 **加粗** ", count: 200))
+        try #require(await waitUntil { text.bounds.height > shortHeight })
+        let cappedHeight = text.bounds.height
+        text.insertText("\n再写一行")
+        window.layoutIfNeeded()
+        #expect(text.bounds.height == cappedHeight)
+        #expect(text.contentSize.height > text.bounds.height)
+        let selection = NSRange(location: 2, length: 3)
+        text.selectedRange = selection
+        let draft = text.text
+        detail.replyPreviewButton.sendActions(for: .touchUpInside)
+        let preview = try #require(navigation.topViewController as? ReplyPreviewViewController)
+        try #require(await waitUntil(timeout: 5) {
+            preview.view.firstSubview(of: DetailRichTextView.self)?.attributedString?.string.contains("再写一行") == true
+        })
+        try #require(await waitUntil { navigation.transitionCoordinator == nil })
+        navigation.popViewController(animated: false)
+        try #require(await waitUntil { text.isFirstResponder })
+        #expect(text.selectedRange == selection)
+        #expect(text.text == draft)
+        text.selectAll(nil)
+        text.insertText("第二稿")
+        try #require(await waitUntil { text.bounds.height == shortHeight })
+        detail.replyPreviewButton.sendActions(for: .touchUpInside)
+        let updated = try #require(navigation.topViewController as? ReplyPreviewViewController)
+        #expect(await waitUntil(timeout: 5) {
+            updated.view.firstSubview(of: DetailRichTextView.self)?.attributedString?.string.contains("第二稿") == true
+        })
+    }
+
+    @Test func editingAfterTwoStickersPreservesDraftAndSendTarget() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let presenter = SpyPostDetailPresenter()
+        let detail = PostDetailViewController(presenter: presenter, accountRefresher: StubPostDetailAccountRefresher(isLoggedIn: true))
+        window.rootViewController = UINavigationController(rootViewController: detail)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        try #require(await waitUntil { detail.view.window === window })
+        detail.render(detail: authorFilterDetail(comments: [], page: 1, nextPage: nil))
+        await waitForDetailContent(in: detail)
+        detail.presentCommentEditor()
+        let text = detail.replyTextView
+        try #require(text.isFirstResponder)
+        detail.replyStickerButton.sendActions(for: .touchUpInside)
+        let interruptedRequest = try #require(detail.replyStickerLoadTask)
+        try #require(text.becomeFirstResponder())
+        await interruptedRequest.value
+        #expect(detail.replyStickerPickerView.isHidden)
+
+        text.insertText("草稿")
+        detail.replyStickerButton.sendActions(for: .touchUpInside)
+        try #require(await waitUntil { !detail.replyStickerPickerView.isHidden })
+        #expect(!text.isFirstResponder)
+        for sticker in NodeSeekStickerLibrary.defaultPacks[0].items.prefix(2) {
+            detail.replyStickerPickerView.onSelectSticker?(sticker)
+            #expect(text.text.contains(sticker.token))
+        }
+        let beforePreview = text.text
+        let navigation = try #require(detail.navigationController)
+        detail.replyPreviewButton.sendActions(for: .touchUpInside)
+        try #require(navigation.topViewController is ReplyPreviewViewController)
+        try #require(await waitUntil { navigation.transitionCoordinator == nil })
+        navigation.popViewController(animated: false)
+        try #require(await waitUntil { text.window === window && navigation.visibleViewController === detail })
+        try #require(!detail.replyStickerPickerView.isHidden)
+        #expect(!text.isFirstResponder)
+        #expect(text.text == beforePreview)
+        let nextSticker = NodeSeekStickerLibrary.defaultPacks[1].items[0]
+        detail.replyStickerPickerView.onSelectSticker?(nextSticker)
+        let draft = try #require(text.text)
+        #expect(draft.contains(nextSticker.token))
+        try #require(text.becomeFirstResponder())
+        text.insertText("续写")
+        #expect(text.text == draft + "续写")
+        #expect(detail.replyStickerPickerView.isHidden)
+        #expect(detail.replyStickerPickerHeightConstraint?.constant == 0)
+        let send = detail.inlineReplySendButton
+        let reachable = await waitUntil {
+            let center = send.convert(CGPoint(x: send.bounds.midX, y: send.bounds.midY), to: window)
+            return window.hitTest(center, with: nil)?.isDescendant(of: send) == true
+        }
+        try #require(reachable)
+        send.sendActions(for: .touchUpInside)
+        #expect(await waitUntil { presenter.sentReplyContent == text.text })
+    }
+
+    @Test func pendingStickerRequestCanBeClosedOrSuperseded() async throws {
+        let detail = PostDetailViewController(presenter: SpyPostDetailPresenter())
+        detail.loadViewIfNeeded()
+        let toggle = detail.replyStickerButton
+        toggle.sendActions(for: .touchUpInside)
+        let doubleTapRequest = try #require(detail.replyStickerLoadTask)
+        toggle.sendActions(for: .touchUpInside)
+        await doubleTapRequest.value
+        #expect(detail.replyStickerPickerView.isHidden)
+
+        toggle.sendActions(for: .touchUpInside)
+        let dismissedRequest = try #require(detail.replyStickerLoadTask)
+        detail.dismissReplyEditor()
+        await dismissedRequest.value
+        #expect(detail.replyStickerPickerView.isHidden)
+        #expect(detail.replyStickerPickerHeightConstraint?.constant == 0)
+    }
 }
 
 @MainActor
@@ -3835,7 +4006,7 @@ struct PostDetailLoginViewControllerTests {
         #expect(abs(stickerButton.frame.midY - sendButton.frame.midY) < 1)
     }
 
-    @Test func inlineReplyEditorShowsOnlyTextSendButtonWithoutPreview() throws {
+    @Test func inlineReplyEditorShowsPreviewBesideTextSendButton() throws {
         let presenter = SpyPostDetailPresenter()
         let viewController = PostDetailViewController(presenter: presenter)
         viewController.loadViewIfNeeded()
@@ -3859,7 +4030,8 @@ struct PostDetailLoginViewControllerTests {
         #expect(sendButton.configuration?.image == nil)
         #expect(sendButton.titleLabel?.font.pointSize == 13)
         #expect(sendButton.configuration?.background.backgroundColor == .label)
-        #expect(viewController.view.firstButton(accessibilityIdentifier: "post-detail-reply-preview-button") == nil)
+        #expect(viewController.replyPreviewButton.frame.maxX <= sendButton.frame.minX)
+        #expect(!viewController.replyPreviewButton.isEnabled)
     }
 
     @Test func inlineReplySendButtonKeepsHighContrastLoadingAppearance() throws {
@@ -4123,6 +4295,7 @@ final class SpyPostDetailPresenter: PostDetailPresenterProtocol {
         opposedCommentIDs.append(comment.id)
     }
 
+    func confirmCommentPin(_ comment: nodeseek.Comment, pinned: Bool) async -> Bool { false }
     func didTapEditPost() {}
     func didTapEditComment(_ comment: nodeseek.Comment) {}
 }

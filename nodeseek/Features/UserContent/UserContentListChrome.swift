@@ -15,11 +15,15 @@ nonisolated enum UserContentL10n {
 
 /// 列表为空时的说明：图标 + 标题 + 一句引导。
 final class UserContentEmptyView: UIStackView {
+    private let titleLabel = UILabel()
+    private let messageLabel = UILabel()
+
     init(symbolName: String, title: String, message: String, accessibilityIdentifier: String) {
         super.init(frame: .zero)
         axis = .vertical
         alignment = .center
         spacing = 8
+        isUserInteractionEnabled = false
         isHidden = true
         self.accessibilityIdentifier = accessibilityIdentifier
         translatesAutoresizingMaskIntoConstraints = false
@@ -32,21 +36,17 @@ final class UserContentEmptyView: UIStackView {
         imageView.adjustsImageSizeForAccessibilityContentSizeCategory = true
         imageView.isAccessibilityElement = false
 
-        let titleLabel = UILabel()
         titleLabel.text = title
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.font = AppTypography.font(.headline)
         titleLabel.textColor = .label
         titleLabel.textAlignment = .center
         titleLabel.numberOfLines = 0
-        titleLabel.adjustsFontForContentSizeCategory = true
 
-        let messageLabel = UILabel()
         messageLabel.text = message
-        messageLabel.font = .preferredFont(forTextStyle: .subheadline)
+        messageLabel.font = AppTypography.font(.subheadline)
         messageLabel.textColor = .secondaryLabel
         messageLabel.textAlignment = .center
         messageLabel.numberOfLines = 0
-        messageLabel.adjustsFontForContentSizeCategory = true
 
         addArrangedSubview(imageView)
         setCustomSpacing(14, after: imageView)
@@ -56,6 +56,26 @@ final class UserContentEmptyView: UIStackView {
 
     required init(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private(set) var actionButton: UIButton?
+
+    func addActionButton(_ button: UIButton) {
+        actionButton = button
+        addArrangedSubview(button)
+        isUserInteractionEnabled = true
+    }
+
+    // 只有按钮接收触摸，空态文案和留白上的手势仍交给下方列表。
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard let button = actionButton, !button.isHidden else { return false }
+        return button.point(inside: convert(point, to: button), with: event)
+    }
+
+    func update(title: String, message: String) {
+        titleLabel.text = title
+        messageLabel.text = message
+        messageLabel.isHidden = message.isEmpty
     }
 }
 
@@ -67,6 +87,7 @@ enum UserContentDisplayMode {
 
 final class UserContentErrorView: UIStackView {
     let messageLabel = UILabel()
+    private let titleLabel = UILabel()
     private let retryButton = UIButton(type: .system)
     private let verificationButton = UIButton(type: .system)
     private let verification: SiteVerificationCoordinator
@@ -82,22 +103,18 @@ final class UserContentErrorView: UIStackView {
         self.accessibilityIdentifier = accessibilityIdentifier
         translatesAutoresizingMaskIntoConstraints = false
 
-        let titleLabel = UILabel()
         titleLabel.text = UserContentL10n.text("加载失败")
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.textColor = ReadingColors.text
-        titleLabel.adjustsFontForContentSizeCategory = true
 
-        messageLabel.font = .preferredFont(forTextStyle: .subheadline)
         messageLabel.textColor = .secondaryLabel
         messageLabel.textAlignment = .center
         messageLabel.numberOfLines = 0
-        messageLabel.adjustsFontForContentSizeCategory = true
 
         var configuration = UIButton.Configuration.filled()
         configuration.title = UserContentL10n.text("重试")
         configuration.cornerStyle = .capsule
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 18, bottom: 8, trailing: 18)
+        configuration.setTitleFont(AppTypography.font(.body))
         retryButton.configuration = configuration
         retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
 
@@ -113,6 +130,7 @@ final class UserContentErrorView: UIStackView {
         addArrangedSubview(verificationButton)
         NotificationCenter.default.addObserver(self, selector: #selector(updateVerification), name: SiteVerificationCoordinator.didChange, object: self.verification)
         updateVerification()
+        updateTextSize()
     }
 
     required init(coder: NSCoder) {
@@ -130,6 +148,14 @@ final class UserContentErrorView: UIStackView {
             }
             responder = current.next
         }
+    }
+
+    /// 常驻页面（如通知）在 App 字号变化后调用
+    func updateTextSize() {
+        titleLabel.font = AppTypography.font(.headline)
+        messageLabel.font = AppTypography.font(.subheadline)
+        retryButton.setNeedsUpdateConfiguration()
+        verificationButton.titleLabel?.font = AppTypography.font(.subheadline)
     }
 
     @objc private func retryTapped() {

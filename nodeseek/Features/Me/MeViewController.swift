@@ -43,6 +43,7 @@ final class MeViewController: UIViewController {
     private let probeRow = MeListRowView(symbolName: "server.rack", title: "探针")
     private let mailRow = MeListRowView(symbolName: "envelope", title: SeekMailL10n.text("邮箱"))
     private let tradeRow = MeListRowView(symbolName: "arrow.left.arrow.right", title: TradeText.text("交易系统"))
+    private var sectionHeaderLabels: [UILabel] = []
 
     init(
         accountController: PostListSideMenuAccountController? = nil,
@@ -110,6 +111,7 @@ final class MeViewController: UIViewController {
 
     @objc private func appTextSizeDidChange() {
         profileCard.updateTextSize()
+        sectionHeaderLabels.forEach { $0.font = AppTypography.font(.footnote) }
         [checkInRow, discussionsRow, commentsRow, collectionsRow, recentRow, hotListRow, probeRow, mailRow, tradeRow].forEach { $0.updateTextSize() }
     }
 
@@ -155,12 +157,12 @@ final class MeViewController: UIViewController {
 
         contentStack.addArrangedSubview(profileCard)
         contentStack.setCustomSpacing(22, after: profileCard)
-        let contentHeader = Self.makeSectionHeader("我的内容")
+        let contentHeader = makeSectionHeader("我的内容")
         contentStack.addArrangedSubview(contentHeader)
         contentStack.setCustomSpacing(7, after: contentHeader)
         contentStack.addArrangedSubview(Self.makeGroup([discussionsRow, commentsRow, collectionsRow]))
         contentStack.addArrangedSubview(Self.makeGroup([checkInRow, recentRow, hotListRow]))
-        let toolsHeader = Self.makeSectionHeader("工具")
+        let toolsHeader = makeSectionHeader("工具")
         contentStack.addArrangedSubview(toolsHeader)
         contentStack.setCustomSpacing(7, after: toolsHeader)
         contentStack.addArrangedSubview(Self.makeGroup([probeRow, mailRow, tradeRow]))
@@ -480,11 +482,11 @@ final class MeViewController: UIViewController {
 
     // MARK: - Factory
 
-    private static func makeSectionHeader(_ title: String) -> UIView {
+    private func makeSectionHeader(_ title: String) -> UIView {
         let label = UILabel()
         label.text = title
-        label.font = .preferredFont(forTextStyle: .footnote)
         label.textColor = .secondaryLabel
+        sectionHeaderLabels.append(label)
         let container = UIView()
         label.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(label)
@@ -686,6 +688,13 @@ private final class MeProfileCardView: UIControl {
         nameLabel.font = AppTypography.font(basePointSize: 22, weight: .bold)
         metaLabel.font = AppTypography.font(basePointSize: 13)
         memberHeaderHeight.constant = 16 + ceil(nameLabel.font.lineHeight) + 4 + 2 * ceil(metaLabel.font.lineHeight) + 14
+        levelTitleLabel.font = AppTypography.font(basePointSize: 14, weight: .semibold)
+        todayLabel.font = AppTypography.font(basePointSize: 12.5)
+        statViews.forEach { $0.updateTextSize() }
+        progressRows.updateTextSize()
+        // 按钮标题字体在配置转换里读取当前字号，这里只需触发重新配置。
+        loginButton.setNeedsUpdateConfiguration()
+        switchAccountButton.setNeedsUpdateConfiguration()
     }
 
     private func setupHeader() {
@@ -697,9 +706,7 @@ private final class MeProfileCardView: UIControl {
         avatarImageView.tintColor = .tertiaryLabel
         avatarImageView.translatesAutoresizingMaskIntoConstraints = false
 
-        nameLabel.font = .systemFont(ofSize: 22, weight: .bold)
         nameLabel.textColor = ReadingColors.text
-        metaLabel.font = .systemFont(ofSize: 13)
         metaLabel.textColor = .secondaryLabel
         metaLabel.numberOfLines = 2
 
@@ -715,11 +722,7 @@ private final class MeProfileCardView: UIControl {
         configuration.cornerStyle = .capsule
         configuration.title = "登录"
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .systemFont(ofSize: 15, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 15, weight: .semibold))
         loginButton.configuration = configuration
         loginButton.accessibilityIdentifier = "me-login-button"
         loginButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -793,11 +796,11 @@ private final class MeProfileCardView: UIControl {
         levelContainer.accessibilityLabel = NSLocalizedString("今日进度", tableName: "Me", comment: "")
         levelContainer.accessibilityIdentifier = "me-today-progress"
         levelContainer.addAction(UIAction { [weak self] _ in self?.onProgressTap?() }, for: .touchUpInside)
-        levelTitleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         levelTitleLabel.textColor = ReadingColors.text
-        todayLabel.font = .systemFont(ofSize: 12.5)
         todayLabel.textColor = .secondaryLabel
         todayLabel.textAlignment = .right
+        // 大字号下放不进一行时换到第二行，避免截断今日进度。
+        todayLabel.numberOfLines = 2
         todayLabel.adjustsFontSizeToFitWidth = true
         todayLabel.minimumScaleFactor = 0.85
         levelTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -925,9 +928,7 @@ private final class MeListRowView: UIControl {
         iconView.contentMode = .center
         iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
         titleLabel.text = title
-        titleLabel.font = .preferredFont(forTextStyle: .body)
         titleLabel.textColor = ReadingColors.text
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .regular)
         valueLabel.textColor = .secondaryLabel
         chevronView.tintColor = .tertiaryLabel
         chevronView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
@@ -963,6 +964,7 @@ private final class MeListRowView: UIControl {
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
+        updateTextSize()
         updateAccessibility()
     }
 
@@ -976,6 +978,8 @@ private final class MeListRowView: UIControl {
 
     func updateTextSize() {
         titleLabel.font = AppTypography.font(basePointSize: 17)
+        valueLabel.font = AppTypography.monospacedDigitFont(basePointSize: 15)
+        actionLabel.font = AppTypography.font(basePointSize: 13, weight: .semibold)
     }
 
     /// 右侧灰字（数量或今日所得），nil 时只显示箭头。
@@ -1008,7 +1012,6 @@ private final class MeCapsuleLabel: UILabel {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        font = .systemFont(ofSize: 13, weight: .semibold)
         textColor = ReadingColors.text
         layer.borderWidth = 1
         clipsToBounds = true

@@ -61,7 +61,7 @@ struct HotListViewControllerTests {
         _ loader: HotListFakeLoader,
         settings: HotListSourceSettings? = nil,
         visitedStore: HotListFakeVisitedStore? = nil
-    ) -> (HotListViewController, UIWindow) {
+    ) throws -> (HotListViewController, UIWindow) {
         let settings = settings ?? makeSettings()
         let repository = HotListRepository(settings: settings, loader: { try loader.load($0) })
         let viewController = HotListViewController(
@@ -69,7 +69,8 @@ struct HotListViewControllerTests {
             settings: settings,
             visitedStore: visitedStore ?? HotListFakeVisitedStore()
         )
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = UINavigationController(rootViewController: viewController)
         window.makeKeyAndVisible()
         viewController.view.layoutIfNeeded()
@@ -82,7 +83,7 @@ struct HotListViewControllerTests {
 
     @Test func tabsLiveInNavigationBarAndRealtimeLoadsFirst() async throws {
         let loader = HotListFakeLoader()
-        let (viewController, window) = makeViewController(loader)
+        let (viewController, window) = try makeViewController(loader)
         var selected: PostSummary?
         viewController.onSelectPost = { selected = $0 }
 
@@ -107,7 +108,7 @@ struct HotListViewControllerTests {
 
     @Test func tappingTabShowsSeparateListForThatKind() async throws {
         let loader = HotListFakeLoader()
-        let (viewController, window) = makeViewController(loader)
+        let (viewController, window) = try makeViewController(loader)
         try await waitUntil { table(viewController, .realtime)?.numberOfRows(inSection: 0) == 2 }
 
         let weeklyTab = try #require(viewController.navigationItem.titleView?.hotListFirstView(accessibilityIdentifier: "hot-list-tab-weekly") as? UIButton)
@@ -120,11 +121,28 @@ struct HotListViewControllerTests {
         withExtendedLifetime(window) {}
     }
 
+    @Test func rapidTabTapsImmediatelyDisplayTheSelectedPage() async throws {
+        let (controller, window) = try makeViewController(HotListFakeLoader())
+        defer { window.isHidden = true }
+        let tabs = try #require(controller.navigationItem.titleView)
+        let pager = try #require(controller.children.first as? UIPageViewController)
+        let sequence: [HotListKind] = [.daily, .realtime, .daily, .weekly, .realtime, .weekly, .daily, .realtime]
+        for interval: UInt64 in [100, 60, 30] {
+            for kind in sequence {
+                let button = try #require(tabs.hotListFirstView(accessibilityIdentifier: "hot-list-tab-\(kind.rawValue)") as? UIButton)
+                button.sendActions(for: .touchUpInside)
+                #expect(controller.selectedKind == kind)
+                #expect(pager.viewControllers?.first === controller.page(for: kind))
+                try await Task.sleep(nanoseconds: interval * 1_000_000)
+            }
+        }
+    }
+
     @Test func savedOrderPutsWeeklyFirstAndOpensIt() async throws {
         let loader = HotListFakeLoader()
         let settings = makeSettings()
         settings.setKindOrder([.weekly, .realtime, .daily])
-        let (viewController, window) = makeViewController(loader, settings: settings)
+        let (viewController, window) = try makeViewController(loader, settings: settings)
 
         #expect(viewController.selectedKind == .weekly)
         let stack = try #require(viewController.navigationItem.titleView as? UIStackView)
@@ -143,7 +161,7 @@ struct HotListViewControllerTests {
         let loader = HotListFakeLoader()
         // 帖子 11 已在首页读过
         let visitedStore = HotListFakeVisitedStore(visitedIDs: ["11"])
-        let (viewController, window) = makeViewController(loader, visitedStore: visitedStore)
+        let (viewController, window) = try makeViewController(loader, visitedStore: visitedStore)
         try await waitUntil { table(viewController, .realtime)?.numberOfRows(inSection: 0) == 2 }
         let page = try #require(viewController.page(for: .realtime))
         page.tableView.layoutIfNeeded()
@@ -165,10 +183,57 @@ struct HotListViewControllerTests {
         return cell?.contentView.hotListLabels().first { $0.numberOfLines == 2 }?.textColor
     }
 
+    @Test(arguments: [(TimeInterval(59), "<1min"), (60, "1min"), (1_260, "21min"),
+                      (3_599, "59min"), (7_200, "2h"), (86_399, "23h"), (259_200, "3d")])
+    func compactPostAgeUsesWholeMinutesHoursAndDays(seconds: TimeInterval, expected: String) {
+        #expect(HotListPageViewController.compactPostAge(seconds: seconds) == expected)
+    }
+
+    @Test func compactPostAgeHandlesFutureAndInvalidTimestamps() {
+        #expect(HotListPageViewController.compactPostAge(seconds: -30) == "<1min")
+        #expect(HotListPageViewController.compactPostAge(seconds: .infinity) == nil)
+        #expect(HotListPageViewController.compactPostAge(seconds: .greatestFiniteMagnitude) == nil)
+    }
+
+    @Test func clockKeepsPriorityOverAuthorAndClearsWhenCellIsReused() throws {
+        let previousOffset = AppTextSizeSettings.shared.pointOffset
+        AppTextSizeSettings.shared.setPointOffset(2)
+        defer { AppTextSizeSettings.shared.setPointOffset(previousOffset) }
+
+        let cell = HotListCell(style: .default, reuseIdentifier: nil)
+        let entry = HotListEntry(
+            postID: 1, title: "帖子", authorName: "abc0987", authorID: nil, postedAt: nil,
+            viewCount: 1266, commentCount: 33, categorySlug: "daily", score: 410
+        )
+        cell.frame = CGRect(x: 0, y: 0, width: 402, height: 76)
+        cell.configure(rank: 1, kind: .realtime, entry: entry, compactTimeText: "21min", timeText: "21分钟前", isVisited: false)
+        cell.layoutIfNeeded()
+
+        let labels = cell.contentView.hotListLabels()
+        let time = try #require(labels.first { $0.attributedText?.string.hasSuffix("21min") == true })
+        #expect(!time.isHidden)
+        #expect(time.attributedText?.attribute(.attachment, at: 0, effectiveRange: nil) is NSTextAttachment)
+        #expect(time.bounds.width >= time.intrinsicContentSize.width - 0.5)
+        #expect(cell.accessibilityLabel?.contains("21分钟前") == true)
+        #expect(cell.accessibilityLabel?.contains("21min") == false)
+
+        cell.frame.size.width = 330
+        cell.layoutIfNeeded()
+        #expect(!time.isHidden)
+        #expect(time.bounds.width >= time.intrinsicContentSize.width - 0.5)
+
+        cell.prepareForReuse()
+        cell.configure(rank: 1, kind: .realtime, entry: entry, compactTimeText: nil, timeText: nil, isVisited: false)
+        cell.layoutIfNeeded()
+        #expect(time.isHidden)
+        #expect(time.attributedText == nil)
+        #expect(cell.accessibilityLabel?.contains("21分钟前") == false)
+    }
+
     @Test func failureWithoutCacheShowsRetryAndRecovers() async throws {
         let loader = HotListFakeLoader()
         loader.setFails(true)
-        let (viewController, window) = makeViewController(loader)
+        let (viewController, window) = try makeViewController(loader)
 
         try await waitUntil { table(viewController, .realtime)?.backgroundView?.accessibilityIdentifier == "hot-list-error" }
         let tableView = try #require(table(viewController, .realtime))
@@ -184,7 +249,7 @@ struct HotListViewControllerTests {
     @Test func reloadAfterFailureWithoutCacheShowsSkeletonInsteadOfError() async throws {
         let loader = HotListFakeLoader()
         loader.setFails(true)
-        let (viewController, window) = makeViewController(loader)
+        let (viewController, window) = try makeViewController(loader)
 
         try await waitUntil { table(viewController, .realtime)?.backgroundView?.accessibilityIdentifier == "hot-list-error" }
         let page = try #require(viewController.page(for: .realtime))

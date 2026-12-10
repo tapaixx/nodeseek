@@ -5,10 +5,10 @@
 //  Created by mist on 2026/4/27.
 //
 
+import CloudKit
 import UIKit
 import UserNotifications
 
-@main
 class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
 
     private(set) var logoutCleanup: Task<Void, Never>?
@@ -29,6 +29,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
         CrashReportService.configure()
         ProbeSharedStorage.prepareAtLaunch()
         DirectPushBackground.register()
+        HotListService.syncWidgetSources()
+        if NSClassFromString("XCTestCase") == nil {
+            CollectionFolderCloudSync.shared.start()
+        }
+        ImageDiskCacheMaintenance.shared.start()
         return true
     }
 
@@ -38,6 +43,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         PushNotificationTokenStore.shared.updateRegistrationError(error)
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        if #available(iOS 17, *) { completionHandler(.noData); return }
+        if CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID == LegacyCollectionFolderCloudDriver.subscriptionID {
+            CollectionFolderCloudSync.shared.processLegacyPush(completionHandler)
+        } else {
+            completionHandler(.noData)
+        }
     }
 
     // MARK: UISceneSession Lifecycle
@@ -59,8 +74,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             return
         }
         AppMessageCenter.shared.noteRemote(userInfo: userInfo)
+        // 推送不带未读数，收到原始推送时让各处重新查询；本地回显不重复触发。
+        // 带上推送内容，私信会话页据此判断是不是当前对话的消息。
+        NotificationCenter.default.post(name: .nodeSeekRemoteNotificationDidArrive, object: nil, userInfo: userInfo)
         if UIApplication.shared.applicationState == .active {
-            PushNotificationForegroundEcho.schedule(from: notification)
+            if PushNotificationForegroundEcho.shouldEcho(userInfo, visibleConversation: DirectMessageViewController.visibleConversation) {
+                PushNotificationForegroundEcho.schedule(from: notification)
+            }
             completionHandler([])
             return
         }

@@ -23,6 +23,58 @@ enum WhatsNewModule {
     /// ])
     /// ```
     static let catalog: [WhatsNew] = [
+        release("1.8.0", features: [
+            feature(
+                systemName: "flame.fill",
+                tint: .systemOrange,
+                title: localized("trendingWidget.title"),
+                subtitle: localized("trendingWidget.subtitle")
+            ),
+            feature(
+                systemName: "folder.fill",
+                tint: .systemBlue,
+                title: localized("collectionSync.title"),
+                subtitle: localized("collectionSync.subtitle")
+            ),
+            feature(
+                systemName: "eye.fill",
+                tint: .systemIndigo,
+                title: localized("commentPreview.title"),
+                subtitle: localized("commentPreview.subtitle")
+            ),
+            feature(
+                systemName: "bubble.left.and.bubble.right.fill",
+                tint: .systemTeal,
+                title: localized("nativeChat.title"),
+                subtitle: localized("nativeChat.subtitle")
+            ),
+            feature(
+                systemName: "chart.bar.fill",
+                tint: .systemPink,
+                title: localized("checkInStats.title"),
+                subtitle: localized("checkInStats.subtitle")
+            ),
+            feature(
+                systemName: "wrench.fill",
+                tint: .systemPurple,
+                title: localized("bugFixes.title"),
+                subtitle: localized("bugFixes.subtitle")
+            )
+        ]),
+        release("1.7.0", features: [
+            feature(
+                systemName: "lock.shield.fill",
+                tint: .systemIndigo,
+                title: localized("privateProbe.title"),
+                subtitle: localized("privateProbe.subtitle")
+            ),
+            feature(
+                systemName: "pin.fill",
+                tint: .systemOrange,
+                title: localized("pinReply.title"),
+                subtitle: localized("pinReply.subtitle")
+            )
+        ]),
         release("1.5.0", features: [
             feature(
                 systemName: "person.2.fill",
@@ -230,7 +282,7 @@ enum WhatsNewModule {
             // 仿系统设置图标：彩色圆角底 + 白色符号，页面其余部分保持黑白主题
             image: .init {
                 Image(systemName: systemName)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.fixed(size: 20, weight: .semibold))
                     .foregroundColor(.white)
                     .frame(width: 44, height: 44)
                     .background(

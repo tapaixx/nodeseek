@@ -56,6 +56,7 @@ class PostListViewController: UIViewController {
     private var sortToggleCollapseWorkItem: DispatchWorkItem?
     private var searchEntryObserver: NSObjectProtocol?
     private var notificationReadStateObserver: NSObjectProtocol?
+    private var remoteNotificationObserver: NSObjectProtocol?
     private var notificationUnreadCountObserver: NSObjectProtocol?
     private var appForegroundObserver: NSObjectProtocol?
     private var tabScrollTrailingToSafeAreaConstraint: NSLayoutConstraint?
@@ -265,6 +266,9 @@ class PostListViewController: UIViewController {
         }
         if let notificationReadStateObserver {
             NotificationCenter.default.removeObserver(notificationReadStateObserver)
+        }
+        if let remoteNotificationObserver {
+            NotificationCenter.default.removeObserver(remoteNotificationObserver)
         }
         if let notificationUnreadCountObserver {
             NotificationCenter.default.removeObserver(notificationUnreadCountObserver)
@@ -509,7 +513,7 @@ class PostListViewController: UIViewController {
 
     @objc private func categoryButtonTapped(_ sender: CategoryTabButton) {
         guard let category = sender.category else { return }
-        guard category != selectedCategory else {
+        guard category != selectedCategory || pageContainerViewController.isTransitioning else {
             categoryReselectFeedbackGenerator.impactOccurred()
             pageContainerViewController.scrollToTop(for: selectedCategory, animated: false)
             presenter.didReselectCategory(category)
@@ -641,6 +645,14 @@ class PostListViewController: UIViewController {
         guard notificationReadStateObserver == nil else { return }
         notificationReadStateObserver = NotificationCenter.default.addObserver(
             forName: .nodeSeekNotificationReadStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.presenter.didReceiveNotificationReadStateChange()
+        }
+        // 前台收到推送时同样强制刷新未读数，结果经未读数事件同步到各处角标。
+        remoteNotificationObserver = NotificationCenter.default.addObserver(
+            forName: .nodeSeekRemoteNotificationDidArrive,
             object: nil,
             queue: .main
         ) { [weak self] _ in

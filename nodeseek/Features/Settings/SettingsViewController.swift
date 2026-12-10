@@ -122,6 +122,8 @@ class SettingsViewController: UITableViewController {
         case sortPreferences
         case textSize
         case signatureDisplay
+        case replyPagination
+        case appearance
         case imageDimming
         // 仅在开启变暗后显示，必须保持在最后一行。
         case imageDimmingLevel
@@ -131,6 +133,7 @@ class SettingsViewController: UITableViewController {
         case nodeImage
         case specialFollow
         case autoCheckIn
+        case collectionCloud
         case siteVerification
         case floatingAssistant
     }
@@ -153,6 +156,7 @@ class SettingsViewController: UITableViewController {
     private let nodeImageAuthorizationPresenter: NodeImageAuthorizationPresenting
     private let textSizeSettings: AppTextSizeSettings
     private let signatureDisplaySettings: PostSignatureDisplaySettings
+    private let replyPaginationSettings: ReplyPaginationDisplaySettings
     private let imageDimmingSettings: DetailImageDimmingSettings
     private let searchEntrySettings: PostListSearchEntrySettings
     private let sortPreferenceStore: PostListSortPreferenceStoring
@@ -168,7 +172,6 @@ class SettingsViewController: UITableViewController {
     private var cacheByteSize: UInt64?
     private var pushAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     private var isLoggedIn = false
-    private var isClearingCache = false
     private var isLoggingOut = false
 
     init(
@@ -181,6 +184,7 @@ class SettingsViewController: UITableViewController {
         nodeImageAuthorizationPresenter: NodeImageAuthorizationPresenting? = nil,
         textSizeSettings: AppTextSizeSettings = .shared,
         signatureDisplaySettings: PostSignatureDisplaySettings = .shared,
+        replyPaginationSettings: ReplyPaginationDisplaySettings = .shared,
         imageDimmingSettings: DetailImageDimmingSettings = .shared,
         searchEntrySettings: PostListSearchEntrySettings = .shared,
         sortPreferenceStore: PostListSortPreferenceStoring = PostListSortPreferenceStore.shared,
@@ -207,6 +211,7 @@ class SettingsViewController: UITableViewController {
         self.nodeImageAuthorizationPresenter = nodeImageAuthorizationPresenter ?? DefaultNodeImageAuthorizationPresenter()
         self.textSizeSettings = textSizeSettings
         self.signatureDisplaySettings = signatureDisplaySettings
+        self.replyPaginationSettings = replyPaginationSettings
         self.imageDimmingSettings = imageDimmingSettings
         self.searchEntrySettings = searchEntrySettings
         self.sortPreferenceStore = sortPreferenceStore
@@ -236,6 +241,8 @@ class SettingsViewController: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 72
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "SettingsCell")
+        NotificationCenter.default.addObserver(self, selector: #selector(cloudStatusChanged),
+                                               name: CollectionFolderCloudSync.statusChanged, object: nil)
         refreshCacheSize()
         refreshAccountState()
         refreshPushAuthorizationStatus()
@@ -251,6 +258,15 @@ class SettingsViewController: UITableViewController {
             name: PostCategoryPreferenceStore.didChangeNotification,
             object: categoryPreferenceStore
         )
+        // 字号在下一级页面里调整，返回前整表按新字号重排。
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appTextSizeDidChange),
+            name: AppTextSizeSettings.didChangeNotification, object: nil
+        )
+    }
+
+    @objc private func appTextSizeDidChange() {
+        tableView.reloadData()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -317,6 +333,12 @@ class SettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         switch Section(rawValue: indexPath.section) {
         case .reading:
             return readingCell(for: indexPath)
@@ -354,7 +376,7 @@ class SettingsViewController: UITableViewController {
         case .notifications:
             handleNotificationSelection(at: indexPath)
         case .storage:
-            confirmClearCache()
+            showStorageAnalysis()
         case .debug:
             showDebugSettings()
         case .about:
@@ -388,11 +410,9 @@ class SettingsViewController: UITableViewController {
     private func cacheCell(for indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = isClearingCache ? "正在清除缓存..." : "清除缓存"
+        cell.textLabel?.text = "缓存管理"
         cell.detailTextLabel?.text = cacheDetailText
         cell.accessoryType = .disclosureIndicator
-        cell.selectionStyle = isClearingCache ? .none : .default
-        cell.isUserInteractionEnabled = !isClearingCache
         cell.accessibilityIdentifier = "settings-clear-cache-cell"
 
         return cell
@@ -412,6 +432,18 @@ class SettingsViewController: UITableViewController {
             return textSizeCell(for: indexPath)
         case .signatureDisplay:
             return signatureDisplayCell(for: indexPath)
+        case .replyPagination:
+            return replyPaginationCell()
+        case .appearance:
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            var content = cell.defaultContentConfiguration()
+            content.text = NSLocalizedString("appearance.title", comment: "")
+            content.secondaryText = AppAppearance.saved().title
+            content.image = UIImage(systemName: "circle.lefthalf.filled")
+            cell.contentConfiguration = content
+            cell.accessoryType = .disclosureIndicator
+            cell.accessibilityIdentifier = "settings-appearance-cell"
+            return cell
         case .imageDimming:
             return imageDimmingCell()
         case .imageDimmingLevel:
@@ -431,6 +463,8 @@ class SettingsViewController: UITableViewController {
             return specialFollowCell(for: indexPath)
         case .autoCheckIn:
             return autoCheckInCell(for: indexPath)
+        case .collectionCloud:
+            return collectionCloudCell()
         case .siteVerification:
             let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
             cell.textLabel?.text = "手动站点验证"
@@ -443,6 +477,33 @@ class SettingsViewController: UITableViewController {
             return cell
         case .none:
             return UITableViewCell()
+        }
+    }
+
+    private func collectionCloudCell() -> UITableViewCell {
+        let sync = CollectionFolderCloudSync.shared
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        var content = cell.defaultContentConfiguration()
+        content.text = UserContentL10n.text("iCloud 同步收藏分类")
+        content.secondaryText = [UserContentL10n.text("更换 iCloud 账号后，本机分类会合入新账号。"), sync.status].compactMap { $0 }.joined(separator: "\n")
+        content.secondaryTextProperties.numberOfLines = 0
+        cell.contentConfiguration = content
+        cell.selectionStyle = .none
+        let toggle = UISwitch()
+        toggle.isOn = sync.enabled
+        toggle.accessibilityLabel = content.text
+        toggle.accessibilityIdentifier = "collection-cloud-switch"
+        toggle.addAction(UIAction { [weak toggle] _ in
+            if let toggle { sync.setEnabled(toggle.isOn) }
+        }, for: .valueChanged)
+        cell.accessoryView = toggle
+        return cell
+    }
+
+    @objc private func cloudStatusChanged() {
+        let index = IndexPath(row: FeatureRow.collectionCloud.rawValue, section: Section.features.rawValue)
+        if tableView.indexPathsForVisibleRows?.contains(index) == true {
+            tableView.reloadRows(at: [index], with: .none)
         }
     }
 
@@ -486,6 +547,22 @@ class SettingsViewController: UITableViewController {
         cell.accessoryView = signatureSwitch
         cell.selectionStyle = .none
         cell.accessibilityIdentifier = "settings-post-signature-cell"
+
+        return cell
+    }
+
+    private func replyPaginationCell() -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.textLabel?.textColor = ReadingColors.text
+        cell.textLabel?.text = "主帖下方显示回复页码"
+        cell.imageView?.image = UIImage(systemName: "list.number")
+        let paginationSwitch = UISwitch()
+        paginationSwitch.isOn = replyPaginationSettings.showsInlineBar
+        paginationSwitch.accessibilityIdentifier = "settings-reply-pagination-switch"
+        paginationSwitch.addTarget(self, action: #selector(replyPaginationSwitchChanged(_:)), for: .valueChanged)
+        cell.accessoryView = paginationSwitch
+        cell.selectionStyle = .none
+        cell.accessibilityIdentifier = "settings-reply-pagination-cell"
 
         return cell
     }
@@ -770,7 +847,7 @@ class SettingsViewController: UITableViewController {
             showAutoCheckInSettings()
         case .siteVerification:
             SiteVerificationCoordinator.shared.present(from: self)
-        case .none:
+        case .collectionCloud, .none:
             break
         }
     }
@@ -797,28 +874,20 @@ class SettingsViewController: UITableViewController {
             )
         case .textSize:
             showTextSizeSettings()
-        case .homeSearchEntry, .signatureDisplay, .imageDimming, .imageDimmingLevel, .none:
+        case .appearance:
+            navigationController?.pushViewController(AppearanceSettingsViewController(style: .insetGrouped), animated: true)
+        case .homeSearchEntry, .signatureDisplay, .replyPagination, .imageDimming, .imageDimmingLevel, .none:
             break
         }
     }
 
-    private func confirmClearCache() {
-        guard !isClearingCache else { return }
-        guard !confirmsActionsImmediately else {
-            performClearCache()
-            return
-        }
-
-        let alert = UIAlertController(
-            title: "清除缓存",
-            message: "将清除图片、网页和网络缓存，但会保留登录状态。",
-            preferredStyle: .alert
+    private func showStorageAnalysis() {
+        let viewController = StorageAnalysisViewController(
+            cacheManager: cacheManager,
+            confirmsActionsImmediately: confirmsActionsImmediately,
+            onCacheCleared: { [weak self] in self?.refreshCacheSize() }
         )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
-            self?.performClearCache()
-        })
-        present(alert, animated: true)
+        navigationController?.pushViewController(viewController, animated: true)
     }
 
     private func handleNodeImageAuthorizationSelection() {
@@ -920,6 +989,10 @@ class SettingsViewController: UITableViewController {
         signatureDisplaySettings.setShowsSignatures(sender.isOn)
     }
 
+    @objc private func replyPaginationSwitchChanged(_ sender: UISwitch) {
+        replyPaginationSettings.setShowsInlineBar(sender.isOn)
+    }
+
     @objc private func homeSearchEntrySwitchChanged(_ sender: UISwitch) {
         searchEntrySettings.setShowsTopSearchEntry(sender.isOn)
     }
@@ -953,25 +1026,6 @@ class SettingsViewController: UITableViewController {
     @objc private func postCategoryPreferencesDidChange(_ notification: Notification) {
         let indexPath = IndexPath(row: ReadingRow.categoryPreferences.rawValue, section: Section.reading.rawValue)
         tableView.reloadRows(at: [indexPath], with: .none)
-    }
-
-    private func performClearCache() {
-        isClearingCache = true
-        tableView.reloadRows(at: [IndexPath(row: 0, section: Section.storage.rawValue)], with: .none)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                try await cacheManager.clearPreservingCookies()
-                cacheByteSize = await cacheManager.cacheByteSize()
-                isClearingCache = false
-                tableView.reloadSections(IndexSet(integer: Section.storage.rawValue), with: .none)
-                showAlert(title: "已清除缓存", message: "登录状态已保留。")
-            } catch {
-                isClearingCache = false
-                tableView.reloadSections(IndexSet(integer: Section.storage.rawValue), with: .none)
-                showAlert(title: "清除失败", message: error.localizedDescription)
-            }
-        }
     }
 
     private func performLogout() {
@@ -1118,6 +1172,12 @@ final class SettingsAboutViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         let row = rows.indices.contains(indexPath.row) ? rows[indexPath.row] : nil
         let usesSubtitle = row == .repository || row == .githubURL
         let cell = UITableViewCell(style: usesSubtitle ? .subtitle : .value1, reuseIdentifier: nil)
@@ -1189,6 +1249,7 @@ final class SettingsDebugViewController: UITableViewController {
         case logFile
         case detailTest
         #if DEBUG
+        case fiveFloorImage
         case debugLinks
         case cloneAccountForTesting
         #endif
@@ -1199,6 +1260,7 @@ final class SettingsDebugViewController: UITableViewController {
             if NodeSeekDebugConfig.enablePostDetailTestEntry {
                 rows.append(.detailTest)
                 rows.append(.debugLinks)
+                rows.append(.fiveFloorImage)
             }
             rows.append(.cloneAccountForTesting)
             #endif
@@ -1236,6 +1298,12 @@ final class SettingsDebugViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
         cell.textLabel?.textColor = ReadingColors.text
         switch Row.visibleRows[indexPath.row] {
@@ -1258,6 +1326,10 @@ final class SettingsDebugViewController: UITableViewController {
             cell.imageView?.image = UIImage(systemName: "doc.text.magnifyingglass")
             cell.accessibilityIdentifier = "settings-detail-test-cell"
         #if DEBUG
+        case .fiveFloorImage:
+            cell.textLabel?.text = DetailListStrings.text("debug-five-floor-image")
+            cell.imageView?.image = UIImage(systemName: "photo")
+            cell.accessibilityIdentifier = "settings-five-floor-image-cell"
         case .debugLinks:
             cell.textLabel?.text = "调试链接"
             cell.imageView?.image = UIImage(systemName: "link")
@@ -1284,6 +1356,8 @@ final class SettingsDebugViewController: UITableViewController {
             guard let onDetailTest else { return }
             onDetailTest()
         #if DEBUG
+        case .fiveFloorImage:
+            navigationController?.pushViewController(FiveFloorImageDebugInteractor.makeViewController(), animated: true)
         case .debugLinks:
             guard NodeSeekDebugConfig.enablePostDetailTestEntry else { return }
             navigationController?.pushViewController(PostDetailDebugLinksViewController(), animated: true)
@@ -1375,6 +1449,12 @@ final class PostDetailDebugLinksViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         let link = links[indexPath.row]
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         cell.textLabel?.textColor = ReadingColors.text

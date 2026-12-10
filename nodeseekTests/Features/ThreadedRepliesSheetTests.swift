@@ -231,6 +231,97 @@ struct ThreadedRepliesSheetTests {
         #expect(cell0.contentView.backgroundColor == .systemBackground)
     }
 
+    @available(iOS 17.0, *)
+    @Test func sheetBodyFollowsAppTextSizeOnly() async throws {
+        let settings = AppTextSizeSettings.shared
+        let previousOffset = settings.pointOffset
+        defer { settings.setPointOffset(previousOffset) }
+        settings.setPointOffset(0)
+        let root = Self.comment(floor: 3)
+        let coordinator = ThreadedReplyCoordinator(
+            postID: Self.postID,
+            pageFetcher: StaticNoopFetcher(),
+            sessionStore: NodeSeekSessionStore(),
+            accountFingerprintProvider: {
+                ThreadedReplyAccountFingerprint(sessionID: nil, isLoggedIn: false, displayName: nil, profileURL: nil)
+            },
+            sleep: { _ in }
+        )
+        let sheet = ThreadedRepliesSheetViewController(rootComment: root, coordinator: coordinator)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        window.rootViewController = sheet
+        window.makeKeyAndVisible()
+        sheet.stopSubscription()
+        sheet.apply(ThreadedReplyPanelSnapshot(
+            postID: Self.postID, rootFloor: 3, rootComment: root,
+            nodes: [Self.node(floor: 4, parent: 3, depth: 1, last: true, hasChildren: false)],
+            state: .completed, totalPages: 1, completedPages: [1]
+        ))
+        func bodySizes() -> [CGFloat] {
+            window.layoutIfNeeded()
+            // 单元格是私有类型，按属性名读取它绑定的排版请求。
+            return sheet.collectionView.visibleCells.compactMap { cell in
+                (Mirror(reflecting: cell).children.first { $0.label == "boundRequest" }?.value as? DetailFloorRequest)?.appearance.pointSize
+            }
+        }
+        #expect(!bodySizes().isEmpty && bodySizes().allSatisfy { $0 == 17 })
+
+        // 系统字号不影响正文。
+        window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraLarge
+        #expect(bodySizes().allSatisfy { $0 == 17 })
+
+        // App 内字号变化后，打开中的面板也要按新字号重排。
+        settings.setPointOffset(4)
+        #expect(!bodySizes().isEmpty && bodySizes().allSatisfy { $0 == 21 })
+    }
+
+    @Test func expandedReplyKeepsItsMeasuredHeightWhileRestoringContent() async throws {
+        let line = String(repeating: "长回复内容", count: 8)
+        let text = Array(repeating: line, count: 90).joined(separator: "\n\n")
+        let root = Self.comment(floor: 3, markdown: ":::details 详情\n" + text + "\n:::")
+        let coordinator = ThreadedReplyCoordinator(postID: Self.postID, pageFetcher: StaticNoopFetcher(),
+                                                  sessionStore: NodeSeekSessionStore())
+        let sheet = ThreadedRepliesSheetViewController(rootComment: root, coordinator: coordinator)
+        sheet.loadViewIfNeeded()
+        sheet.stopSubscription()
+        sheet.view.frame = CGRect(x: 0, y: 0, width: 360, height: 640)
+        sheet.view.layoutIfNeeded()
+        let snapshot = ThreadedReplyPanelSnapshot(postID: Self.postID, rootFloor: 3, rootComment: root,
+            nodes: [], state: .completed, totalPages: 1, completedPages: [1])
+        let list = sheet.collectionView
+        let path = IndexPath(item: 0, section: 0)
+        func header() -> UIButton? { list.cellForItem(at: path)?.firstButton(accessibilityIdentifier: "detail-disclosure-0") }
+        func height() -> CGFloat { list.layoutAttributesForItem(at: path)?.frame.height ?? 0 }
+        func wait(until ready: () -> Bool) async throws {
+            for _ in 0..<500 {
+                list.layoutIfNeeded()
+                if ready() { return }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            try #require(ready())
+        }
+        sheet.apply(snapshot)
+        try await wait { header() != nil }
+        let first = try #require(header())
+        first.sendActions(for: .touchUpInside)
+        try await wait { height() > list.bounds.height * 2 }
+        let expandedHeight = height()
+        func displaysBody(_ view: UIView) -> Bool {
+            if let textView = view as? DetailSelectableTextView { return textView.snapshot.string.hasPrefix(line) }
+            return view.subviews.contains(where: displaysBody)
+        }
+        sheet.apply(snapshot, reconfigureExisting: true)
+        var smallestHeight = expandedHeight
+        try await wait {
+            smallestHeight = min(smallestHeight, height())
+            guard let current = header(), current !== first, let cell = list.cellForItem(at: path) else { return false }
+            return displaysBody(cell) && abs(height() - expandedHeight) < 1
+        }
+        #expect(smallestHeight >= expandedHeight - 1)
+    }
+
     private static func comment(floor: Int, author: String = "User", markdown: String? = "正文") -> nodeseek.Comment {
         nodeseek.Comment(
             id: "\(90000 + floor)",
@@ -281,6 +372,7 @@ private final class ThreadMenuSpyPresenter: PostDetailPresenterProtocol {
     func didTapCommentLike(_ comment: nodeseek.Comment) {}
     func didTapCommentChickenLeg(_ comment: nodeseek.Comment) {}
     func didTapCommentOppose(_ comment: nodeseek.Comment) {}
+    func confirmCommentPin(_ comment: nodeseek.Comment, pinned: Bool) async -> Bool { false }
     func didTapEditPost() {}
     func didTapEditComment(_ comment: nodeseek.Comment) {}
     func didTapThreadedReplies(for comment: nodeseek.Comment) {

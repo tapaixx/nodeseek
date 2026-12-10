@@ -102,14 +102,19 @@ final class AccountManagementViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = makeCell(tableView, at: indexPath)
+        AppTypography.applyTextSize(to: cell)
+        return cell
+    }
+
+    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
         switch visibleSections[indexPath.section] {
         case .accounts:
             guard accounts.isEmpty == false else {
                 let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
                 cell.textLabel?.text = AccountsL10n.text("尚未保存任何账号")
                 cell.textLabel?.textColor = .secondaryLabel
-                cell.textLabel?.font = .preferredFont(forTextStyle: .subheadline)
-                cell.textLabel?.adjustsFontForContentSizeCategory = true
+                cell.textLabel?.font = AppTypography.font(.subheadline)
                 cell.selectionStyle = .none
                 return cell
             }
@@ -122,8 +127,7 @@ final class AccountManagementViewController: UITableViewController {
             let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
             cell.textLabel?.text = AccountsL10n.text("添加账号")
             cell.textLabel?.textColor = ReadingColors.text
-            cell.textLabel?.font = .preferredFont(forTextStyle: .body)
-            cell.textLabel?.adjustsFontForContentSizeCategory = true
+            cell.textLabel?.font = AppTypography.font(.body)
             cell.imageView?.image = UIImage(systemName: "plus.circle")
             cell.imageView?.tintColor = .label
             cell.accessibilityIdentifier = "account-management-add-cell"
@@ -134,8 +138,7 @@ final class AccountManagementViewController: UITableViewController {
             cell.textLabel?.text = AccountsL10n.text("退出当前账号")
             cell.textLabel?.textColor = .systemRed
             cell.textLabel?.textAlignment = .center
-            cell.textLabel?.font = .preferredFont(forTextStyle: .body)
-            cell.textLabel?.adjustsFontForContentSizeCategory = true
+            cell.textLabel?.font = AppTypography.font(.body)
             cell.accessibilityIdentifier = "account-management-logout-cell"
             return cell
         }

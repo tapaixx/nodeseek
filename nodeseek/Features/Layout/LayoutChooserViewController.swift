@@ -30,11 +30,7 @@ final class LayoutChooserViewController: UIViewController {
         configuration.baseForegroundColor = .systemBackground
         configuration.cornerStyle = .capsule
         configuration.title = "确认切换"
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .systemFont(ofSize: 17, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 17, weight: .semibold))
         let button = UIButton(configuration: configuration)
         button.accessibilityIdentifier = "layout-chooser-confirm-button"
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -54,11 +50,7 @@ final class LayoutChooserViewController: UIViewController {
         configuration.baseForegroundColor = .systemBackground
         configuration.cornerStyle = .capsule
         configuration.title = "开始使用"
-        configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = .systemFont(ofSize: 17, weight: .semibold)
-            return outgoing
-        }
+        configuration.setTitleFont(AppTypography.font(basePointSize: 17, weight: .semibold))
         let button = UIButton(configuration: configuration)
         button.accessibilityIdentifier = "layout-chooser-start-button"
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -101,13 +93,13 @@ final class LayoutChooserViewController: UIViewController {
     private func setupUI() {
         let titleLabel = UILabel()
         titleLabel.text = "选择浏览方式"
-        titleLabel.font = .systemFont(ofSize: 30, weight: .bold)
+        titleLabel.font = AppTypography.font(basePointSize: 30, weight: .bold)
         titleLabel.textColor = ReadingColors.text
         titleLabel.textAlignment = .center
 
         let subtitleLabel = UILabel()
         subtitleLabel.text = "两种布局功能完全一样，\n以后可在设置里随时切换"
-        subtitleLabel.font = .systemFont(ofSize: 15)
+        subtitleLabel.font = AppTypography.font(basePointSize: 15)
         subtitleLabel.textColor = .secondaryLabel
         subtitleLabel.textAlignment = .center
         subtitleLabel.numberOfLines = 0
@@ -137,7 +129,7 @@ final class LayoutChooserViewController: UIViewController {
             contentStack.setCustomSpacing(24, after: subtitleLabel)
         case .settings:
             subtitleLabel.text = "选好后点“确认切换”，登录状态不受影响"
-            subtitleLabel.font = .preferredFont(forTextStyle: .footnote)
+            subtitleLabel.font = AppTypography.font(.footnote)
             contentStack.addArrangedSubview(subtitleLabel)
             contentStack.setCustomSpacing(16, after: subtitleLabel)
         }
@@ -145,7 +137,7 @@ final class LayoutChooserViewController: UIViewController {
         if mode == .settings {
             tabItemsRow.addTarget(self, action: #selector(tabItemsRowTapped), for: .touchUpInside)
             tabItemsFootnoteLabel.text = "底部栏的调整会立即保存，切回阅读模式也会保留。"
-            tabItemsFootnoteLabel.font = .preferredFont(forTextStyle: .footnote)
+            tabItemsFootnoteLabel.font = AppTypography.font(.footnote)
             tabItemsFootnoteLabel.textColor = .secondaryLabel
             tabItemsFootnoteLabel.numberOfLines = 0
             contentStack.setCustomSpacing(24, after: cardStack)
@@ -173,7 +165,7 @@ final class LayoutChooserViewController: UIViewController {
         case .upgradePrompt:
             startButton.addTarget(self, action: #selector(startTapped), for: .touchUpInside)
             footnoteLabel.text = "设置 › 阅读 › 界面布局 可再修改"
-            footnoteLabel.font = .preferredFont(forTextStyle: .footnote)
+            footnoteLabel.font = AppTypography.font(.footnote)
             footnoteLabel.textColor = .secondaryLabel
             footnoteLabel.textAlignment = .center
             footnoteLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -339,13 +331,13 @@ final class LayoutOptionCard: UIControl {
 
         let titleLabel = UILabel()
         titleLabel.text = layout.title
-        titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        titleLabel.font = AppTypography.font(basePointSize: 17, weight: .bold)
         titleLabel.textColor = ReadingColors.text
         titleLabel.textAlignment = .center
 
         let subtitleLabel = UILabel()
         subtitleLabel.text = layout.subtitle
-        subtitleLabel.font = .systemFont(ofSize: 13)
+        subtitleLabel.font = AppTypography.font(basePointSize: 13)
         subtitleLabel.textColor = .secondaryLabel
         subtitleLabel.textAlignment = .center
         subtitleLabel.numberOfLines = 0
@@ -421,12 +413,12 @@ final class TabItemsSummaryRow: UIControl {
 
         let titleLabel = UILabel()
         titleLabel.text = "底部栏"
-        titleLabel.font = .preferredFont(forTextStyle: .body)
+        titleLabel.font = AppTypography.font(.body)
         titleLabel.textColor = ReadingColors.text
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        valueLabel.font = .preferredFont(forTextStyle: .subheadline)
+        valueLabel.font = AppTypography.font(.subheadline)
         valueLabel.textColor = .secondaryLabel
         valueLabel.textAlignment = .right
         valueLabel.lineBreakMode = .byTruncatingTail
