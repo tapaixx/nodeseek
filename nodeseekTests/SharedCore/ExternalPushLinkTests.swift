@@ -24,10 +24,7 @@ struct ExternalPushLinkTests {
 
     @Test func barkMessageKeepsConversationAndFallback() throws {
         let target = "https://www.nodeseek.com/notification#/message?mode=talk&to=20"
-        guard case let .webPage(url, _) = ExternalPushLink.route(from: link(type: "message", target: target)) else {
-            Issue.record("Expected native profile router input"); return
-        }
-        #expect(url.absoluteString == target)
+        #expect(ExternalPushLink.route(from: link(type: "message", target: target)) == .directMessage(peerID: 20, name: nil))
         #expect(ExternalPushLink.route(from: link(type: "message")) == .messageList)
         #expect(ExternalPushLink.route(from: link(type: "reply")) == .replyList)
         #expect(ExternalPushLink.route(from: link(type: "checkin")) == .checkin)

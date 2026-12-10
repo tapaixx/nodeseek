@@ -277,6 +277,52 @@ final class AppMessageCenterTests: XCTestCase {
         }
     }
 
+    func testOpeningReplyBannerMarksNotificationAndPairedMentionRead() async throws {
+        let f = await fixture()
+        let nav = MessageNavigationController(rootViewController: UIViewController(), messageCenter: f.center)
+        let window = try makeWindow(nav)
+        defer { window.isHidden = true }
+        f.center.attach(window: window)
+
+        let replyRecord = NodeSeekNotificationRecord(
+            id: 501, viewed: 0, commentID: 9001, floorID: 12,
+            createdAt: Date(), commenterID: 20, title: "测试帖子",
+            postID: 888, firstCommentID: 1, commenterName: "Alice"
+        )
+        let mentionRecord = NodeSeekNotificationRecord(
+            id: 601, viewed: 0, commentID: 9001, floorID: 12,
+            createdAt: Date(), commenterID: 20, title: "测试帖子",
+            postID: 888, firstCommentID: 1, commenterName: "Alice"
+        )
+        f.client.replies = [replyRecord]
+        f.client.atMe = [mentionRecord]
+        f.client.counts = .init(message: 0, atMe: 1, reply: 1, all: 2)
+        await f.center.refresh()
+
+        let event = InAppMessageEvent(
+            id: "1-10-501",
+            accountID: 10,
+            category: "reply",
+            title: "Alice 回复了你的主题",
+            body: "测试帖子",
+            date: Date(),
+            url: URL(string: "https://www.nodeseek.com/post-888-2#12"),
+            participantID: nil,
+            notificationID: 501,
+            postID: 888,
+            floorID: 12
+        )
+        f.center.open(event)
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && (f.client.markedHistory.count < 2 || f.center.unreadCount != .zero) {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertTrue(f.client.markedHistory.contains { $0.tab == .reply && $0.ids == [501] })
+        XCTAssertTrue(f.client.markedHistory.contains { $0.tab == .atMe && $0.ids == [601] })
+        XCTAssertEqual(f.center.unreadCount, .zero)
+    }
+
     private func attach(_ window: UIWindow, name: String) {
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         let attachment = XCTAttachment(image: image); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
@@ -311,15 +357,31 @@ final class AppMessageCenterTests: XCTestCase {
 @MainActor
 private final class AppMessageClientStub: NodeSeekNotificationClientProtocol {
     var counts = NodeSeekNotificationUnreadCount.zero
+    var atMe: [NodeSeekNotificationRecord] = []
+    var replies: [NodeSeekNotificationRecord] = []
     var messages: [NodeSeekMessageConversationRecord] = []
     var beforeCount: (() async -> Void)?
     var countCalls = 0
     var markCalls = 0
+    var markedHistory: [(ids: [Int], tab: NodeSeekNotificationTab)] = []
     @MainActor func loadUnreadCount() async throws -> NodeSeekNotificationUnreadCount { countCalls += 1; await beforeCount?(); await Task.yield(); return counts }
-    @MainActor func loadAtMe() async throws -> [NodeSeekNotificationRecord] { [] }
-    @MainActor func loadReplies() async throws -> [NodeSeekNotificationRecord] { [] }
+    @MainActor func loadAtMe() async throws -> [NodeSeekNotificationRecord] { atMe }
+    @MainActor func loadReplies() async throws -> [NodeSeekNotificationRecord] { replies }
     @MainActor func loadMessageConversations() async throws -> [NodeSeekMessageConversationRecord] { messages }
-    @MainActor func markViewed(ids: [Int], tab: NodeSeekNotificationTab) async throws { markCalls += 1 }
+    @MainActor func markViewed(ids: [Int], tab: NodeSeekNotificationTab) async throws {
+        markCalls += 1
+        markedHistory.append((ids, tab))
+        if tab == .atMe {
+            atMe = atMe.map { var r = $0; if ids.contains(r.id) { r.markViewed() }; return r }
+            counts.decrement(for: .atMe, by: ids.count)
+        } else if tab == .reply {
+            replies = replies.map { var r = $0; if ids.contains(r.id) { r.markViewed() }; return r }
+            counts.decrement(for: .reply, by: ids.count)
+        } else if tab == .message {
+            messages = messages.map { var r = $0; if ids.contains(r.maxID) { r.markViewed() }; return r }
+            counts.decrement(for: .message, by: ids.count)
+        }
+    }
     @MainActor func markAllViewed(tab: NodeSeekNotificationTab) async throws { markCalls += 1 }
 }
 

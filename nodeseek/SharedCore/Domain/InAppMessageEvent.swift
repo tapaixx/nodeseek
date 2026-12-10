@@ -9,11 +9,45 @@ nonisolated struct InAppMessageEvent: Sendable, Equatable {
     var date: Date
     var url: URL?
     var participantID: Int?
+    var notificationID: Int?
+    var postID: Int?
+    var floorID: Int?
+
+    init(
+        id: String,
+        accountID: Int,
+        category: String,
+        title: String,
+        body: String,
+        date: Date,
+        url: URL?,
+        participantID: Int?,
+        notificationID: Int? = nil,
+        postID: Int? = nil,
+        floorID: Int? = nil
+    ) {
+        self.id = id
+        self.accountID = accountID
+        self.category = category
+        self.title = title
+        self.body = body
+        self.date = date
+        self.url = url
+        self.participantID = participantID
+        self.notificationID = notificationID
+        self.postID = postID
+        self.floorID = floorID
+    }
 
     var route: PushNotificationRoute? {
         var payload: [AnyHashable: Any] = ["type": category]
         if let url { payload["url"] = url.absoluteString }
-        if let floor = url?.fragment, Int(floor) != nil { payload["floor"] = floor }
+        if let postID { payload["post_id"] = String(postID) }
+        if let floorID {
+            payload["floor"] = String(floorID)
+        } else if let floor = url?.fragment, Int(floor) != nil {
+            payload["floor"] = floor
+        }
         return PushNotificationRoute(userInfo: payload)
     }
 }

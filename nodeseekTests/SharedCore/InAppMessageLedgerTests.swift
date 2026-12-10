@@ -38,7 +38,7 @@ struct InAppMessageLedgerTests {
         #expect(ledger.ingest([event("mention")], category: "at", now: now).isEmpty)
         var dm = event("dm")
         dm.url = URL(string: "https://www.nodeseek.com/notification#/message?mode=talk&to=20")!
-        #expect(dm.route == .webPage(url: dm.url!, title: "私信"))
+        #expect(dm.route == .directMessage(peerID: 20, name: nil))
         var reply = event("reply")
         reply.category = "reply"
         reply.url = URL(string: "https://www.nodeseek.com/post-123-2#13")!

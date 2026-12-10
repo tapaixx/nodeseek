@@ -36,6 +36,8 @@ final class AppMessageCenter {
         self.accounts = accounts; self.defaults = defaults; self.now = now; self.isForeground = isForeground
         NotificationCenter.default.addObserver(self, selector: #selector(readStateChanged), name: SiteVerificationCoordinator.didVerify, object: self.verification)
         NotificationCenter.default.addObserver(self, selector: #selector(readStateChanged), name: .nodeSeekNotificationReadStateDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(readStateChanged), name: DirectMessageViewController.conversationDidChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(readStateChanged), name: .nodeSeekRemoteNotificationDidArrive, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(sessionClosed), name: .nodeSeekLoginSessionDidClose, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(countsChanged(_:)), name: .nodeSeekNotificationUnreadCountDidUpdate, object: nil)
     }
@@ -169,22 +171,47 @@ final class AppMessageCenter {
     private func events(tab: NodeSeekNotificationTab, uid: Int) async throws -> [InAppMessageEvent] {
         if tab == .message {
             return try await client.loadMessageConversations().filter { !$0.isViewed && $0.receiverID == uid }.map {
-                InAppMessageEvent(id: "dm-\(uid)-\($0.maxID)", accountID: uid, category: "message", title: "\($0.senderName) 发来新私信",
-                    body: "点击查看并回复", date: $0.createdAt, url: $0.conversationWebURL(currentUserID: uid), participantID: $0.senderID)
+                InAppMessageEvent(
+                    id: "dm-\(uid)-\($0.maxID)",
+                    accountID: uid,
+                    category: "message",
+                    title: "\($0.senderName) 发来新私信",
+                    body: "点击查看并回复",
+                    date: $0.createdAt,
+                    url: $0.conversationWebURL(currentUserID: uid),
+                    participantID: $0.senderID,
+                    notificationID: $0.maxID
+                )
             }
         }
         let rows = try await (tab == .atMe ? client.loadAtMe() : client.loadReplies())
         return rows.filter { !$0.isViewed }.map {
-            InAppMessageEvent(id: "\(tab.rawValue)-\(uid)-\($0.id)", accountID: uid, category: tab == .atMe ? "at" : "reply",
-                title: "\($0.commenterName)\(tab == .atMe ? " 提到了你" : " 回复了你的主题")", body: $0.title, date: $0.createdAt,
-                url: URL(string: "https://www.nodeseek.com/post-\($0.postID)-\($0.commentPage)#\($0.floorID)"), participantID: nil)
+            InAppMessageEvent(
+                id: "\(tab.rawValue)-\(uid)-\($0.id)",
+                accountID: uid,
+                category: tab == .atMe ? "at" : "reply",
+                title: "\($0.commenterName)\(tab == .atMe ? " 提到了你" : " 回复了你的主题")",
+                body: $0.title,
+                date: $0.createdAt,
+                url: URL(string: "https://www.nodeseek.com/post-\($0.postID)-\($0.commentPage)#\($0.floorID)"),
+                participantID: nil,
+                notificationID: $0.id,
+                postID: $0.postID,
+                floorID: $0.floorID
+            )
         }
     }
 
     private func isReading(_ event: InAppMessageEvent) -> Bool {
-        guard let chat = visibleController(window?.rootViewController) as? MessageConversationViewController,
-              event.category == "message" else { return false }
-        return chat.model.participantID == event.participantID
+        guard event.category == "message", let participantID = event.participantID else { return false }
+        let visible = visibleController(window?.rootViewController)
+        if let direct = visible as? DirectMessageViewController {
+            return direct.peerID == participantID
+        }
+        if let chat = visible as? MessageConversationViewController {
+            return chat.model.participantID == participantID
+        }
+        return false
     }
     func noteRemote(userInfo: [AnyHashable: Any]) {
         let kind = userInfo["type"] as? String ?? ""
@@ -230,9 +257,54 @@ final class AppMessageCenter {
             guard let self, await accounts.snapshot()?.account.nodeSeekUID == event.accountID,
                   let route = event.route else { return }
             banner?.dismiss()
-            if isReading(event) { return }
-            guard let controller = NotificationRouteViewController.make(route) else { return }
-            show(controller)
+            MessageLocalNotification.removeNotification(forEventID: event.id)
+            if !isReading(event), let controller = NotificationRouteViewController.make(route) {
+                show(controller)
+            }
+            await markEventViewed(event, route: route)
         }
+    }
+
+    /// 点击应用内消息横幅查看后，主动将对应通知（以及同楼层配对通知）标为已读并同步未读角标。
+    private func markEventViewed(_ event: InAppMessageEvent, route: PushNotificationRoute) async {
+        switch route {
+        case let .reply(postID, _, floor, _), let .atMe(postID, _, floor, _):
+            let primaryTab: NodeSeekNotificationTab = event.category == "at" ? .atMe : .reply
+            // 先乐观扣减本地未读数，让红点/角标在点开横幅的瞬间立刻消失。
+            var optimistic = unreadCount
+            optimistic.decrement(for: primaryTab)
+            applyCounts(optimistic)
+
+            let fallbackID = event.notificationID ?? Self.extractRecordID(from: event.id)
+            let markedCounts = await PushNotificationReadMarker.markRead(
+                postID: postID,
+                floor: floor,
+                fallbackNotificationID: fallbackID,
+                fallbackTab: primaryTab,
+                client: client
+            )
+            // 同楼层配对通知（如同时产生 @我 和 回复）一并已读后，立即扣减其余 tab 本地未读数。
+            var updated = unreadCount
+            for (tab, count) in markedCounts {
+                let extra = tab == primaryTab ? max(0, count - 1) : count
+                if extra > 0 { updated.decrement(for: tab, by: extra) }
+            }
+            applyCounts(updated)
+            await refresh()
+        case .directMessage:
+            // 原生私信页在加载消息时会自动调用 markViewed 并触发 conversationDidChange；
+            // 若当前已在对话中且拿到了明确 maxID，仍补一次已读确保角标立即清空。
+            if let messageID = event.notificationID ?? Self.extractRecordID(from: event.id), messageID > 0 {
+                try? await client.markViewed(ids: [messageID], tab: .message)
+                NotificationCenter.default.post(name: .nodeSeekNotificationReadStateDidChange, object: nil)
+            }
+        default:
+            break
+        }
+    }
+
+    private static func extractRecordID(from eventID: String) -> Int? {
+        guard let last = eventID.split(separator: "-").last, let value = Int(last), value > 0 else { return nil }
+        return value
     }
 }
