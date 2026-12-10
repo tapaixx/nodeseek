@@ -70,8 +70,13 @@ nonisolated enum VPSValueFormatter {
         let note = input.note.trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append(note.isEmpty ? "【VPS 剩余价值详情】" : "【VPS 剩余价值详情 · \(note)】")
 
-        let renewLine = "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue) · \(input.cycle.title)"
-        lines.append("续费金额: \(renewLine)")
+        let renewAmountPart: String
+        if input.currency != .cny {
+            renewAmountPart = "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue) (≈ ¥ \(formatAmount(result.renewPriceCNY)))"
+        } else {
+            renewAmountPart = "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue)"
+        }
+        lines.append("续费金额: \(renewAmountPart) · \(input.cycle.title)")
 
         if input.currency != .cny {
             let rateDecimals = input.exchangeRate < 0.5 ? 4 : 3
@@ -128,7 +133,7 @@ nonisolated enum VPSValueFormatter {
         }
         if input.currency != .cny {
             let rateDecimals = input.exchangeRate < 0.5 ? 4 : 3
-            rows.append(("续费金额", "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue) · \(input.cycle.title)（1 \(input.currency.rawValue) = \(formatPlainNumber(input.exchangeRate, decimals: rateDecimals)) CNY）"))
+            rows.append(("续费金额", "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue)（≈ ¥ \(formatAmount(result.renewPriceCNY))）· \(input.cycle.title)（1 \(input.currency.rawValue) = \(formatPlainNumber(input.exchangeRate, decimals: rateDecimals)) CNY）"))
         } else {
             rows.append(("续费金额", "¥ \(formatAmount(input.renewAmount)) · \(input.cycle.title)"))
         }
@@ -167,6 +172,12 @@ nonisolated enum VPSValueFormatter {
         let input = result.input
         let premiumWord = result.premiumCNY < -0.005 ? "折价" : "溢价"
         let dailyText = result.dailyCostCNY.map { "，日均 ¥\(formatPlainNumber($0, decimals: 3))" } ?? ""
-        return "续费 \(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue)/\(input.cycle.title)，到期 \(formatDate(input.expiryDate, timeZone: timeZone))（剩 \(result.remainingDays) 天），剩余价值 ¥\(formatAmount(result.remainingValueCNY))，实付 ¥\(formatAmount(result.sellerPayableCNY))（\(premiumWord) \(formatSignedCNY(result.premiumCNY))）\(dailyText)"
+        let renewText: String
+        if input.currency != .cny {
+            renewText = "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue)(≈¥\(formatAmount(result.renewPriceCNY)))/\(input.cycle.title)"
+        } else {
+            renewText = "\(formatPlainNumber(input.renewAmount)) \(input.currency.rawValue)/\(input.cycle.title)"
+        }
+        return "续费 \(renewText)，到期 \(formatDate(input.expiryDate, timeZone: timeZone))（剩 \(result.remainingDays) 天），剩余价值 ¥\(formatAmount(result.remainingValueCNY))，实付 ¥\(formatAmount(result.sellerPayableCNY))（\(premiumWord) \(formatSignedCNY(result.premiumCNY))）\(dailyText)"
     }
 }

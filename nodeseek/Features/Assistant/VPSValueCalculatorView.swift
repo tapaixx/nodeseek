@@ -160,62 +160,84 @@ struct VPSValueCalculatorView: View {
 
     private func postExtractBanner(_ context: AssistantContextSnapshot) -> some View {
         let canUseAI = sessionStore.isReadyToSend
-        return HStack(spacing: 10) {
-            Image(systemName: canUseAI ? "sparkles" : "wand.and.stars")
-                .font(.fixed(size: 14, weight: .semibold))
-                .foregroundColor(.primary)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(Color(UIColor.tertiarySystemBackground)))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: canUseAI ? "sparkles" : "wand.and.stars")
+                    .font(.fixed(size: 13, weight: .semibold))
+                    .foregroundColor(.primary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color(UIColor.tertiarySystemBackground)))
 
-            VStack(alignment: .leading, spacing: 2) {
                 Text(context.shortTitle)
                     .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
                     .foregroundColor(.primary)
                     .lineLimit(1)
+            }
+
+            HStack(spacing: 8) {
                 Text(
                     isExtractingWithAI
-                        ? "正在通过 AI 分析帖子中的续费、到期日与溢价…"
-                        : (canUseAI ? "结合 AI 与本地规则提取续费价、周期、到期日和明盘价" : "本地规则识别 · 配置 AI 助手后识别更精准")
+                        ? "AI 正在解析续费、到期日与溢价…"
+                        : (canUseAI ? "支持随时按需选择本地规则或 AI 识别" : "本地规则识别 · 配置 AI 后支持智能识别")
                 )
                 .font(.app(basePointSize: 11, pointOffset: pointOffset))
                 .foregroundColor(.secondary)
-                .lineLimit(1)
-            }
+                .lineLimit(2)
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            Button {
-                focusedField = nil
-                if isExtractingWithAI {
+                Button {
+                    focusedField = nil
                     aiExtractTask?.cancel()
                     aiExtractTask = nil
                     isExtractingWithAI = false
-                } else {
-                    extractFromCurrentPost(context)
+                    extractLocallyFromCurrentPost(context)
+                } label: {
+                    Text("本地识别")
+                        .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
+                        .foregroundColor(canUseAI ? .primary : Color(UIColor.systemBackground))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule().fill(canUseAI ? Color(UIColor.tertiarySystemBackground) : Color.primary)
+                        )
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    if isExtractingWithAI {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(Color(UIColor.systemBackground))
-                        Text("识别中")
-                    } else {
-                        if canUseAI {
-                            Image(systemName: "sparkles")
-                                .font(.fixed(size: 11, weight: .semibold))
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("vps-calc-extract-local-button")
+
+                if canUseAI {
+                    Button {
+                        focusedField = nil
+                        if isExtractingWithAI {
+                            aiExtractTask?.cancel()
+                            aiExtractTask = nil
+                            isExtractingWithAI = false
+                        } else {
+                            extractWithAIFromCurrentPost(context)
                         }
-                        Text(canUseAI ? "AI 识别" : "一键识别")
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isExtractingWithAI {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(Color(UIColor.systemBackground))
+                                Text("识别中")
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.fixed(size: 11, weight: .semibold))
+                                Text("AI 识别")
+                            }
+                        }
+                        .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
+                        .foregroundColor(Color(UIColor.systemBackground))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.primary))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("vps-calc-extract-post-button")
                 }
-                .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
-                .foregroundColor(Color(UIColor.systemBackground))
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Color.primary))
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("vps-calc-extract-post-button")
         }
         .padding(10)
         .background(
@@ -314,6 +336,18 @@ struct VPSValueCalculatorView: View {
                     value: result.dailyCostCNY.map { "¥\(VPSValueFormatter.formatPlainNumber($0, decimals: 3))" } ?? "--"
                 )
             }
+
+            if currency != .cny && parsedRenewAmount > 0 {
+                HStack(spacing: 4) {
+                    Text("续费折合")
+                        .font(.app(basePointSize: 11, pointOffset: pointOffset))
+                        .foregroundColor(.secondary)
+                    Text("¥ \(VPSValueFormatter.formatAmount(result.renewPriceCNY)) / \(cycle.title)")
+                        .font(.app(basePointSize: 11, weight: .semibold, pointOffset: pointOffset))
+                        .foregroundColor(.primary)
+                }
+                .accessibilityIdentifier("vps-calc-hero-renew-cny")
+            }
         }
         .padding(14)
         .background(
@@ -348,9 +382,18 @@ struct VPSValueCalculatorView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("续费金额")
-                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
-                        .foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text("续费金额")
+                            .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
+                            .foregroundColor(.secondary)
+                        if currency != .cny && parsedRenewAmount > 0 {
+                            Text("≈ ¥ \(VPSValueFormatter.formatAmount(result.renewPriceCNY))")
+                                .font(.app(basePointSize: 11, weight: .medium, pointOffset: pointOffset))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .accessibilityIdentifier("vps-calc-renew-cny")
+                        }
+                    }
                     HStack(spacing: 6) {
                         Text(currency.symbol)
                             .font(.app(basePointSize: 15, weight: .semibold, pointOffset: pointOffset))
@@ -832,7 +875,7 @@ struct VPSValueCalculatorView: View {
         ([context.title] + context.messages.prefix(4).map(\.text)).joined(separator: "\n")
     }
 
-    private func extractFromCurrentPost(_ context: AssistantContextSnapshot) {
+    private func extractWithAIFromCurrentPost(_ context: AssistantContextSnapshot) {
         guard sessionStore.isReadyToSend else {
             extractLocallyFromCurrentPost(context)
             return
@@ -847,7 +890,7 @@ struct VPSValueCalculatorView: View {
     private func extractLocallyFromCurrentPost(_ context: AssistantContextSnapshot) {
         let combined = buildPostExtractSourceText(context)
         let local = VPSPostTextParser.parse(text: combined, referenceDate: tradeDate)
-        applyParsedPostInfo(local, sourcePrefix: "已识别")
+        applyParsedPostInfo(local, sourcePrefix: "本地已识别")
     }
 
     private func startAIExtraction(for context: AssistantContextSnapshot) {

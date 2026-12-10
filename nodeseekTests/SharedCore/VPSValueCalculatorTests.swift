@@ -55,7 +55,7 @@ struct VPSValueCalculatorTests {
         #expect(card.hasPrefix("```text\n"))
         #expect(card.hasSuffix("\n```"))
         #expect(card.contains("【VPS 剩余价值详情 · DMIT Pro】"))
-        #expect(card.contains("续费金额: 49.90 USD · 年付"))
+        #expect(card.contains("续费金额: 49.90 USD (≈ ¥ 332.38) · 年付"))
         #expect(card.contains("汇率: 1 USD = 6.661 CNY"))
         #expect(card.contains("交易日期: 2026-12-03"))
         #expect(card.contains("到期日期: 2027-12-22"))
@@ -90,6 +90,7 @@ struct VPSValueCalculatorTests {
         #expect(abs(result.buyerTotalCNY - (expectedRemaining + 70.0)) < 0.001)
 
         let card = VPSValueFormatter.format(result, style: .vpsSSCard, timeZone: Self.utcTimeZone)
+        #expect(card.contains("续费金额: 100.00 CNY · 年付"))
         #expect(!card.contains("汇率:"))
         #expect(!card.contains("≈"))
         #expect(card.contains("附加费用: Push ¥15.00 + 手续费 ¥5.00"))
@@ -146,11 +147,12 @@ struct VPSValueCalculatorTests {
 
         let table = VPSValueFormatter.format(result, style: .markdownTable, timeZone: Self.utcTimeZone)
         #expect(table.contains("| 项目 | 详情 |"))
+        #expect(table.contains("36.90 USD（≈ ¥ 265.68）· 年付"))
         #expect(table.contains("瓦工 \\| DC6"))
         #expect(table.contains("| 剩余价值 |"))
 
         let compact = VPSValueFormatter.format(result, style: .compactLine, timeZone: Self.utcTimeZone)
-        #expect(compact.contains("36.90 USD/年付"))
+        #expect(compact.contains("36.90 USD(≈¥265.68)/年付"))
         #expect(compact.contains("到期 2026-07-02"))
         #expect(compact.contains("实付 ¥200.00"))
     }
