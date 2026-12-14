@@ -160,32 +160,29 @@ struct VPSValueCalculatorView: View {
 
     private func postExtractBanner(_ context: AssistantContextSnapshot) -> some View {
         let canUseAI = sessionStore.isReadyToSend
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Image(systemName: canUseAI ? "sparkles" : "wand.and.stars")
                     .font(.fixed(size: 13, weight: .semibold))
-                    .foregroundColor(.primary)
+                    .foregroundColor(canUseAI ? .blue : .primary)
                     .frame(width: 26, height: 26)
                     .background(Circle().fill(Color(UIColor.tertiarySystemBackground)))
 
-                Text(context.shortTitle)
-                    .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(context.shortTitle)
+                        .font(.app(basePointSize: 13, weight: .semibold, pointOffset: pointOffset))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    if isExtractingWithAI {
+                        Text("AI 正在解析续费、到期日与溢价…")
+                            .font(.app(basePointSize: 11, pointOffset: pointOffset))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
 
             HStack(spacing: 8) {
-                Text(
-                    isExtractingWithAI
-                        ? "AI 正在解析续费、到期日与溢价…"
-                        : (canUseAI ? "支持随时按需选择本地规则或 AI 识别" : "本地规则识别 · 配置 AI 后支持智能识别")
-                )
-                .font(.app(basePointSize: 11, pointOffset: pointOffset))
-                .foregroundColor(.secondary)
-                .lineLimit(2)
-
-                Spacer(minLength: 4)
-
                 Button {
                     focusedField = nil
                     aiExtractTask?.cancel()
@@ -195,11 +192,12 @@ struct VPSValueCalculatorView: View {
                 } label: {
                     Text("本地识别")
                         .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
-                        .foregroundColor(canUseAI ? .primary : Color(UIColor.systemBackground))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .foregroundColor(canUseAI ? .primary : .white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
                         .background(
-                            Capsule().fill(canUseAI ? Color(UIColor.tertiarySystemBackground) : Color.primary)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(canUseAI ? Color(UIColor.tertiarySystemBackground) : Color.blue)
                         )
                 }
                 .buttonStyle(.plain)
@@ -216,11 +214,11 @@ struct VPSValueCalculatorView: View {
                             extractWithAIFromCurrentPost(context)
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             if isExtractingWithAI {
                                 ProgressView()
                                     .controlSize(.mini)
-                                    .tint(Color(UIColor.systemBackground))
+                                    .tint(.white)
                                 Text("识别中")
                             } else {
                                 Image(systemName: "sparkles")
@@ -229,131 +227,189 @@ struct VPSValueCalculatorView: View {
                             }
                         }
                         .font(.app(basePointSize: 12, weight: .semibold, pointOffset: pointOffset))
-                        .foregroundColor(Color(UIColor.systemBackground))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.primary))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.blue)
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("vps-calc-extract-post-button")
                 }
             }
         }
-        .padding(10)
+        .padding(11)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color(UIColor.secondarySystemBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color(UIColor.separator).opacity(0.35), lineWidth: 0.5)
         )
     }
 
     // MARK: - 顶部结果总览卡
 
     private var summaryHeroCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("剩余价值")
-                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
-                        .foregroundColor(.secondary)
-                    Text("¥ \(VPSValueFormatter.formatAmount(result.remainingValueCNY))")
-                        .font(.app(basePointSize: 26, weight: .bold, pointOffset: pointOffset))
-                        .foregroundColor(.primary)
-                        .accessibilityIdentifier("vps-calc-remaining-value")
-                    if currency != .cny {
-                        Text("≈ \(VPSValueFormatter.formatAmount(result.remainingValueOriginal)) \(currency.rawValue)")
-                            .font(.app(basePointSize: 12, pointOffset: pointOffset))
+        HStack(spacing: 0) {
+            Capsule()
+                .fill(heroAccentColor)
+                .frame(width: 3.5)
+                .padding(.vertical, 12)
+                .padding(.leading, 4)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("剩余价值")
+                            .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
                             .foregroundColor(.secondary)
+                        Text("¥ \(VPSValueFormatter.formatAmount(result.remainingValueCNY))")
+                            .font(.app(basePointSize: 26, weight: .bold, pointOffset: pointOffset))
+                            .monospacedDigit()
+                            .foregroundColor(.primary)
+                            .accessibilityIdentifier("vps-calc-remaining-value")
+                        if currency != .cny {
+                            Text("≈ \(VPSValueFormatter.formatAmount(result.remainingValueOriginal)) \(currency.rawValue)")
+                                .font(.app(basePointSize: 12, pointOffset: pointOffset))
+                                .monospacedDigit()
+                                .foregroundColor(.secondary)
+                        }
                     }
-                }
 
-                Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(result.premiumCNY < -0.005 ? "卖家折价" : "卖家溢价")
-                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
-                        .foregroundColor(.secondary)
-                    Text(VPSValueFormatter.formatSignedCNY(result.premiumCNY))
-                        .font(.app(basePointSize: 18, weight: .bold, pointOffset: pointOffset))
-                        .foregroundColor(premiumColor)
-                        .accessibilityIdentifier("vps-calc-premium-value")
-                    if let rate = result.premiumRatePercent, abs(result.premiumCNY) >= 0.005 {
-                        let sign = rate > 0 ? "+" : ""
-                        Text("\(sign)\(VPSValueFormatter.formatPlainNumber(rate, decimals: 1))%")
-                            .font(.app(basePointSize: 11, weight: .semibold, pointOffset: pointOffset))
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(result.premiumCNY < -0.005 ? "卖家折价" : "卖家溢价")
+                            .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
+                            .foregroundColor(.secondary)
+                        Text(VPSValueFormatter.formatSignedCNY(result.premiumCNY))
+                            .font(.app(basePointSize: 18, weight: .bold, pointOffset: pointOffset))
+                            .monospacedDigit()
                             .foregroundColor(premiumColor)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(premiumColor.opacity(0.14)))
-                    } else {
-                        Text("原剩余价值")
+                            .accessibilityIdentifier("vps-calc-premium-value")
+                        if let rate = result.premiumRatePercent, abs(result.premiumCNY) >= 0.005 {
+                            let sign = rate > 0 ? "+" : ""
+                            Text("\(sign)\(VPSValueFormatter.formatPlainNumber(rate, decimals: 1))%")
+                                .font(.app(basePointSize: 11, weight: .semibold, pointOffset: pointOffset))
+                                .monospacedDigit()
+                                .foregroundColor(premiumColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(premiumColor.opacity(0.15)))
+                        } else {
+                            Text("原剩余价值")
+                                .font(.app(basePointSize: 11, weight: .medium, pointOffset: pointOffset))
+                                .foregroundColor(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(Color(UIColor.tertiarySystemBackground)))
+                        }
+                    }
+                }
+
+                // 剩余天数进度条
+                VStack(alignment: .leading, spacing: 5) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(Color(UIColor.tertiarySystemFill))
+                            Capsule()
+                                .fill(progressGradient)
+                                .frame(width: max(0, geo.size.width * CGFloat(result.remainingPercent / 100.0)))
+                        }
+                    }
+                    .frame(height: 5.5)
+
+                    HStack {
+                        Text(result.isExpired
+                             ? "已到期"
+                             : "剩余 \(result.remainingDays) 天 / \(result.cycleDays) 天 · \(VPSValueFormatter.formatPlainNumber(result.remainingPercent, decimals: 1))%")
                             .font(.app(basePointSize: 11, weight: .medium, pointOffset: pointOffset))
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color(UIColor.tertiarySystemBackground)))
+                            .monospacedDigit()
+                            .foregroundColor(result.isExpired ? .red : .secondary)
+                        Spacer()
+                    }
+                }
+
+                Divider().opacity(0.45)
+
+                if currency != .cny && parsedRenewAmount > 0 {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 12) {
+                            metricBadge(
+                                title: "实付卖家",
+                                value: "¥ \(VPSValueFormatter.formatAmount(result.sellerPayableCNY))"
+                            )
+                            metricBadge(
+                                title: "买家总支出",
+                                value: "¥ \(VPSValueFormatter.formatAmount(result.buyerTotalCNY))"
+                            )
+                        }
+                        HStack(spacing: 12) {
+                            metricBadge(
+                                title: "综合日均",
+                                value: result.dailyCostCNY.map { "¥\(VPSValueFormatter.formatPlainNumber($0, decimals: 3))/天" } ?? "--"
+                            )
+                            metricBadge(
+                                title: "续费折合",
+                                value: "¥ \(VPSValueFormatter.formatAmount(result.renewPriceCNY))/\(cycle.title)"
+                            )
+                            .accessibilityIdentifier("vps-calc-hero-renew-cny")
+                        }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        metricBadge(
+                            title: "实付卖家",
+                            value: "¥ \(VPSValueFormatter.formatAmount(result.sellerPayableCNY))"
+                        )
+                        metricBadge(
+                            title: "买家总支出",
+                            value: "¥ \(VPSValueFormatter.formatAmount(result.buyerTotalCNY))"
+                        )
+                        metricBadge(
+                            title: "综合日均",
+                            value: result.dailyCostCNY.map { "¥\(VPSValueFormatter.formatPlainNumber($0, decimals: 3))/天" } ?? "--"
+                        )
                     }
                 }
             }
-
-            // 剩余天数进度条
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(result.isExpired
-                         ? "已到期"
-                         : "剩余 \(result.remainingDays) 天 / \(result.cycleDays) 天")
-                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
-                        .foregroundColor(result.isExpired ? .red : .primary)
-                    Spacer()
-                    Text("\(VPSValueFormatter.formatPlainNumber(result.remainingPercent, decimals: 1))%")
-                        .font(.app(basePointSize: 12, weight: .medium, pointOffset: pointOffset))
-                        .foregroundColor(.secondary)
-                }
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule()
-                            .fill(Color(UIColor.tertiarySystemFill))
-                        Capsule()
-                            .fill(result.isExpired ? Color.red : Color.primary)
-                            .frame(width: max(0, geo.size.width * CGFloat(result.remainingPercent / 100.0)))
-                    }
-                }
-                .frame(height: 5)
-            }
-
-            Divider().opacity(0.5)
-
-            HStack(spacing: 8) {
-                metricBadge(
-                    title: "实付卖家",
-                    value: "¥ \(VPSValueFormatter.formatAmount(result.sellerPayableCNY))"
-                )
-                metricBadge(
-                    title: "买家总支出",
-                    value: "¥ \(VPSValueFormatter.formatAmount(result.buyerTotalCNY))"
-                )
-                metricBadge(
-                    title: "综合日均",
-                    value: result.dailyCostCNY.map { "¥\(VPSValueFormatter.formatPlainNumber($0, decimals: 3))" } ?? "--"
-                )
-            }
-
-            if currency != .cny && parsedRenewAmount > 0 {
-                HStack(spacing: 4) {
-                    Text("续费折合")
-                        .font(.app(basePointSize: 11, pointOffset: pointOffset))
-                        .foregroundColor(.secondary)
-                    Text("¥ \(VPSValueFormatter.formatAmount(result.renewPriceCNY)) / \(cycle.title)")
-                        .font(.app(basePointSize: 11, weight: .semibold, pointOffset: pointOffset))
-                        .foregroundColor(.primary)
-                }
-                .accessibilityIdentifier("vps-calc-hero-renew-cny")
-            }
+            .padding(.leading, 11)
+            .padding(.trailing, 14)
+            .padding(.vertical, 14)
         }
-        .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(Color(UIColor.secondarySystemBackground))
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color(UIColor.separator).opacity(0.35), lineWidth: 0.5)
+        )
+    }
+
+    private var heroAccentColor: Color {
+        if result.isExpired { return .red }
+        if result.premiumCNY > 0.005 { return .orange }
+        if result.premiumCNY < -0.005 { return .green }
+        return .blue
+    }
+
+    private var progressGradient: LinearGradient {
+        if result.isExpired {
+            return LinearGradient(colors: [.red, .red.opacity(0.7)], startPoint: .leading, endPoint: .trailing)
+        }
+        if result.premiumCNY > 0.005 {
+            return LinearGradient(colors: [.orange, .blue], startPoint: .leading, endPoint: .trailing)
+        }
+        if result.premiumCNY < -0.005 {
+            return LinearGradient(colors: [.green, .teal], startPoint: .leading, endPoint: .trailing)
+        }
+        return LinearGradient(colors: [.blue, .teal], startPoint: .leading, endPoint: .trailing)
     }
 
     private var premiumColor: Color {
@@ -368,7 +424,8 @@ struct VPSValueCalculatorView: View {
                 .font(.app(basePointSize: 11, pointOffset: pointOffset))
                 .foregroundColor(.secondary)
             Text(value)
-                .font(.app(basePointSize: 13, weight: .semibold, pointOffset: pointOffset))
+                .font(.app(basePointSize: 14, weight: .semibold, pointOffset: pointOffset))
+                .monospacedDigit()
                 .foregroundColor(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -788,12 +845,16 @@ struct VPSValueCalculatorView: View {
                     Text("复制 NS 格式")
                         .font(.app(basePointSize: 14, weight: .semibold, pointOffset: pointOffset))
                 }
-                .foregroundColor(hasInsertTarget ? .primary : Color(UIColor.systemBackground))
+                .foregroundColor(hasInsertTarget ? .primary : .white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 11)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(hasInsertTarget ? Color(UIColor.secondarySystemBackground) : Color.primary)
+                        .fill(hasInsertTarget ? Color(UIColor.secondarySystemBackground) : Color.blue)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(hasInsertTarget ? Color(UIColor.separator).opacity(0.35) : .clear, lineWidth: 0.5)
                 )
             }
             .accessibilityIdentifier("vps-calc-copy-button")
@@ -814,12 +875,12 @@ struct VPSValueCalculatorView: View {
                         Text("插入发帖正文")
                             .font(.app(basePointSize: 14, weight: .semibold, pointOffset: pointOffset))
                     }
-                    .foregroundColor(Color(UIColor.systemBackground))
+                    .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.primary)
+                            .fill(Color.blue)
                     )
                 }
                 .accessibilityIdentifier("vps-calc-insert-composer-button")
@@ -838,12 +899,12 @@ struct VPSValueCalculatorView: View {
                         Text("填入回复草稿")
                             .font(.app(basePointSize: 14, weight: .semibold, pointOffset: pointOffset))
                     }
-                    .foregroundColor(Color(UIColor.systemBackground))
+                    .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 11)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.primary)
+                            .fill(Color.blue)
                     )
                 }
                 .accessibilityIdentifier("vps-calc-insert-reply-button")
@@ -851,7 +912,7 @@ struct VPSValueCalculatorView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Color(UIColor.systemBackground))
+        .background(.ultraThinMaterial)
     }
 
     private var hasInsertTarget: Bool {
