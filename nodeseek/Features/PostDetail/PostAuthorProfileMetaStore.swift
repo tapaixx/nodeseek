@@ -7,14 +7,22 @@ nonisolated struct PostAuthorProfileMeta: Codable, Equatable, Sendable {
     let createdAt: Date?
     let fetchedAt: Date
 
+    var rankBadgeText: String? {
+        rank.map { "Lv\($0)" }
+    }
+
+    func joinDateText(timeZone: TimeZone = .current) -> String? {
+        createdAt.map { "\(Self.formatJoinDate($0, timeZone: timeZone)) 注册" }
+    }
+
     /// 紧凑小字摘要，例如「Lv4 · 2023-05-12 注册」。
     func displayText(timeZone: TimeZone = .current) -> String? {
         var parts: [String] = []
-        if let rank {
-            parts.append("Lv\(rank)")
+        if let rankBadgeText {
+            parts.append(rankBadgeText)
         }
-        if let createdAt {
-            parts.append("\(Self.formatJoinDate(createdAt, timeZone: timeZone)) 注册")
+        if let join = joinDateText(timeZone: timeZone) {
+            parts.append(join)
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

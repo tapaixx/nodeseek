@@ -30,6 +30,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     private let threadButton = UIButton(type: .system)
     private let floorNumber = UILabel()
     private let timestamp = UILabel()
+    private let levelBadge = AuthorLevelBadgeLabel()
     private let posterBadge = UILabel()
     private let badgeRow = UIStackView()
     /// 作者标签放不下时折到下一行。
@@ -49,6 +50,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     private var storedTimeText: String?
     private var storedIsReply = false
     private var storedHasBadges = false
+    private var storedBadgeCount = 0
     var authorID: Int?
     var textIndent: CGFloat = 0
     let stack = UIStackView()
@@ -87,10 +89,13 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     }
     private(set) var copyText: String?
     var onNative: (([DetailLayoutBlock]) -> Void)?
-    private let signatureToggleContainer = UIView()
-    private let signatureToggleHairline = UIView()
-    private let signatureToggleButton = UIButton(type: .system)
-    private var signatureToggleLeading: NSLayoutConstraint!
+    private let signatureSectionView = UIStackView()
+    private let signatureCollapsedRow = UIStackView()
+    private let signatureCollapsedButton = UIButton(type: .system)
+    private let signatureExpandedCard = UIView()
+    private let signatureCardTitleLabel = UILabel()
+    private let signatureCollapseButton = UIButton(type: .system)
+    private let signatureContentHost = UIStackView()
     private var pendingSignatureHTML: String?
     private var pendingSignaturePointSize: CGFloat = 0
     private var isSignatureExpanded = false
@@ -156,6 +161,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         metadata.addInteraction(UIContextMenuInteraction(delegate: self))
         // 作者名、楼主、状态标签各自独立，作者名过长时先换行，标签保持完整。
         metadata.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        levelBadge.isHidden = true
         posterBadge.accessibilityIdentifier = "detail-poster-badge"
         posterBadge.text = DetailListStrings.text("poster")
         posterBadge.textColor = .systemOrange
@@ -168,13 +174,14 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         threadButton.isHidden = true
         threadButton.accessibilityLabel = DetailListStrings.text("thread-replies")
         threadButton.addTarget(self, action: #selector(threadButtonTapped), for: .touchUpInside)
-        for view in [posterBadge, badgeRow, floorBadge, threadButton] as [UIView] {
+        for view in [levelBadge, posterBadge, badgeRow, floorBadge, threadButton] as [UIView] {
             view.setContentHuggingPriority(.required, for: .horizontal)
             view.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         identity.spacing = 5
         identity.alignment = .center
         identity.addArrangedSubview(metadata)
+        identity.addArrangedSubview(levelBadge)
         identity.addArrangedSubview(posterBadge)
         identity.addArrangedSubview(badgeRow)
         identity.addArrangedSubview(UIView())
@@ -201,8 +208,8 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         stack.addArrangedSubview(body)
         body.axis = .vertical
         body.spacing = 8
-        setupSignatureToggle()
-        stack.addArrangedSubview(signatureToggleContainer)
+        setupSignatureSection()
+        stack.addArrangedSubview(signatureSectionView)
         riskWarning.isHidden = true
         stack.addArrangedSubview(riskWarning)
 
@@ -243,10 +250,11 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
 
     func configureHeader(title: String?, requiredLevel: Int?, name: String, isPoster: Bool = false, badges: [String], time: String?,
                          floor: String?, isHot: Bool = false, isPinnedCopy: Bool = false, showsRiskWarning: Bool = false,
-                         authorMetaText: String? = nil) {
+                         authorRank: Int? = nil, authorJoinDateText: String? = nil, authorMetaText: String? = nil) {
         let isReply = title == nil
         storedIsReply = isReply
         storedHasBadges = !badges.isEmpty
+        storedBadgeCount = badges.count
         storedTimeText = time
         let hasAuthor = AuthorDisplayPolicy.isDisplayable(name)
         // 详情只跟随 App 内字号设置，与正文一致，不随系统字号缩放。
@@ -265,6 +273,12 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         metadata.accessibilityValue = !isReply && badges.isEmpty ? time : nil
         metadata.attributedText = author
         metadata.isHidden = author.length == 0
+        if hasAuthor, let authorRank {
+            levelBadge.configure(rank: authorRank, font: badgeFont)
+            levelBadge.isHidden = false
+        } else {
+            levelBadge.isHidden = true
+        }
         posterBadge.font = badgeFont
         posterBadge.isHidden = !isPoster
         while badgeLabels.count < badges.count {
@@ -280,7 +294,8 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         floorNumber.font = small
         floorNumber.text = floor
         floorNumber.isHidden = floor?.isEmpty != false
-        applyTimestampAndAuthorMeta(time: time, authorMetaText: authorMetaText, isReply: isReply, hasBadges: !badges.isEmpty)
+        let resolvedJoinText = authorJoinDateText ?? authorMetaText
+        applyTimestampAndAuthorMeta(time: time, authorJoinDateText: resolvedJoinText, isReply: isReply, hasBadges: !badges.isEmpty)
         floorBadge.isHidden = !(isHot || isPinnedCopy) || floorNumber.isHidden
         floorBadge.image = UIImage(systemName: isPinnedCopy ? "pin.fill" : "flame.fill",
                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -310,23 +325,32 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         body.spacing = stack.spacing
     }
 
-    /// 异步拿到作者等级与注册时间后，就地刷新作者小字信息，避免整楼层闪烁重建。
-    func updateAuthorMeta(_ authorMetaText: String?) {
+    /// 异步拿到作者等级与注册时间后，就地刷新等级徽章与注册时间小字，避免整楼层闪烁重建。
+    func updateAuthorMeta(rank: Int?, joinDateText: String?) {
+        let hasAuthor = !metadata.isHidden
+        if hasAuthor, let rank {
+            levelBadge.configure(rank: rank, font: AppTypography.commentBadgeFont())
+            levelBadge.isHidden = false
+        } else {
+            levelBadge.isHidden = true
+        }
         applyTimestampAndAuthorMeta(
             time: storedTimeText,
-            authorMetaText: authorMetaText,
+            authorJoinDateText: joinDateText,
             isReply: storedIsReply,
             hasBadges: storedHasBadges
         )
+        wrapBadges(Array(badgeLabels.prefix(storedBadgeCount)))
     }
 
-    private func applyTimestampAndAuthorMeta(time: String?, authorMetaText: String?, isReply: Bool, hasBadges: Bool) {
+    private func applyTimestampAndAuthorMeta(time: String?, authorJoinDateText: String?, isReply: Bool, hasBadges: Bool) {
         let small = AppTypography.commentMetadataFont()
+        let monoSmall = AppTypography.monospacedDigitFont(exactPointSize: small.pointSize, weight: .regular)
         let showsTimeHere = (isReply || hasBadges) && (time?.isEmpty == false)
-        let trimmedMeta = authorMetaText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasMeta = trimmedMeta?.isEmpty == false
+        let trimmedJoin = authorJoinDateText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasJoin = trimmedJoin?.isEmpty == false
 
-        guard showsTimeHere || hasMeta else {
+        guard showsTimeHere || hasJoin else {
             timestamp.attributedText = nil
             timestamp.text = nil
             timestamp.isHidden = true
@@ -340,15 +364,15 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
                 .foregroundColor: UIColor.secondaryLabel
             ]))
         }
-        if hasMeta, let trimmedMeta {
+        if hasJoin, let trimmedJoin {
             if composed.length > 0 {
                 composed.append(NSAttributedString(string: " · ", attributes: [
                     .font: small,
                     .foregroundColor: UIColor.tertiaryLabel
                 ]))
             }
-            composed.append(NSAttributedString(string: trimmedMeta, attributes: [
-                .font: small,
+            composed.append(NSAttributedString(string: trimmedJoin, attributes: [
+                .font: monoSmall,
                 .foregroundColor: UIColor.tertiaryLabel
             ]))
         }
@@ -408,8 +432,8 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         let width = contentWidth - header.directionalLayoutMargins.leading
         let spacing = identity.spacing
         func size(_ view: UIView) -> CGFloat { view.isHidden ? 0 : ceil(view.intrinsicContentSize.width) + spacing }
-        var used = size(metadata) + size(posterBadge) + size(floorBadge) + size(threadButton) + size(floorNumber)
-        var lineHasContent = !metadata.isHidden || !posterBadge.isHidden
+        var used = size(metadata) + size(levelBadge) + size(posterBadge) + size(floorBadge) + size(threadButton) + size(floorNumber)
+        var lineHasContent = !metadata.isHidden || !levelBadge.isHidden || !posterBadge.isHidden
         var lines: [[UIView]] = [[]]
         var rulingPlaced = rulingButton.onTap == nil
         for label in labels {
@@ -502,9 +526,15 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         // 只在 UIKit 命中当前楼层后扩大楼号热区，避免隐藏的热评拦截其他楼层的触摸。
         guard let hit = super.hitTest(point, with: event) else { return nil }
         if let ruling = rulingButton.expandedHit(point, in: self) { return ruling }
-        if !signatureToggleContainer.isHidden {
-            let toggleRect = signatureToggleButton.convert(signatureToggleButton.bounds, to: self).insetBy(dx: -8, dy: -8)
-            if toggleRect.contains(point) { return signatureToggleButton }
+        if !signatureSectionView.isHidden {
+            if !signatureCollapsedButton.isHidden {
+                let toggleRect = signatureCollapsedButton.convert(signatureCollapsedButton.bounds, to: self).insetBy(dx: -8, dy: -8)
+                if toggleRect.contains(point) { return signatureCollapsedButton }
+            }
+            if !signatureCollapseButton.isHidden {
+                let collapseRect = signatureCollapseButton.convert(signatureCollapseButton.bounds, to: self).insetBy(dx: -12, dy: -10)
+                if collapseRect.contains(point) { return signatureCollapseButton }
+            }
         }
         if !threadButton.isHidden, threadButton.isUserInteractionEnabled, openThread != nil {
             let iconRect = threadButton.convert(threadButton.bounds, to: self)
@@ -661,17 +691,22 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         pendingSignaturePointSize = 0
         isSignatureExpanded = false
         onSignatureExpansionChange = nil
-        signatureToggleContainer.isHidden = true
-        signatureToggleButton.isHidden = true
+        signatureSectionView.isHidden = true
+        signatureCollapsedRow.isHidden = true
+        signatureCollapsedButton.isHidden = true
+        signatureCollapseButton.isHidden = true
+        signatureExpandedCard.isHidden = true
         signatureStack?.removeFromSuperview()
         signatureStack = nil
         onNative = nil
         AvatarImageLoader.shared.cancel(on: avatar)
         avatar.image = nil
+        levelBadge.isHidden = true
         authorID = nil
         storedTimeText = nil
         storedIsReply = false
         storedHasBadges = false
+        storedBadgeCount = 0
         authorURL = nil
         authorName = ""
         openAuthor = nil
@@ -739,15 +774,21 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         signatureStack?.refreshPlayback()
     }
 
-    /// 配置可折叠签名区（默认折叠，点击展开后再按需排版加载签名内容）。
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            updateSignatureSurfaceBorders()
+        }
+    }
+
+    /// 配置可折叠签名区（默认显示紧凑轻胶囊，点击展开后以圆角轻卡片包裹签名内容）。
     func configureSignature(_ html: String, pointSize: CGFloat, expanded: Bool, for floor: DetailFloorRequest) {
         pendingSignatureHTML = html
         pendingSignaturePointSize = pointSize
         isSignatureExpanded = expanded
-        signatureToggleLeading.constant = textIndent
-        signatureToggleContainer.isHidden = false
-        signatureToggleButton.isHidden = false
-        updateSignatureToggleAppearance()
+        signatureSectionView.directionalLayoutMargins = .init(top: 2, leading: textIndent, bottom: 2, trailing: 0)
+        signatureSectionView.isHidden = false
+        applySignaturePresentationState()
         if expanded {
             loadSignature(html, pointSize: pointSize, for: floor)
         } else {
@@ -759,59 +800,143 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         }
     }
 
-    private func setupSignatureToggle() {
-        signatureToggleContainer.isHidden = true
-        signatureToggleButton.isHidden = true
-        signatureToggleHairline.backgroundColor = .separator.withAlphaComponent(0.45)
-        signatureToggleHairline.translatesAutoresizingMaskIntoConstraints = false
+    private func setupSignatureSection() {
+        signatureSectionView.axis = .vertical
+        signatureSectionView.spacing = 0
+        signatureSectionView.isLayoutMarginsRelativeArrangement = true
+        signatureSectionView.directionalLayoutMargins = .init(top: 2, leading: 0, bottom: 2, trailing: 0)
+        signatureSectionView.isHidden = true
 
-        var config = UIButton.Configuration.plain()
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 8)
-        config.imagePlacement = .trailing
-        config.imagePadding = 4
-        signatureToggleButton.configuration = config
-        signatureToggleButton.contentHorizontalAlignment = .leading
-        signatureToggleButton.accessibilityIdentifier = "detail-signature-toggle"
-        signatureToggleButton.translatesAutoresizingMaskIntoConstraints = false
-        signatureToggleButton.addTarget(self, action: #selector(toggleSignatureTapped), for: .touchUpInside)
+        // 折叠态：左对齐圆角轻胶囊，去除横跨整行的生硬分割线。
+        var collapsedConfig = UIButton.Configuration.plain()
+        collapsedConfig.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+        collapsedConfig.imagePlacement = .trailing
+        collapsedConfig.imagePadding = 4
+        collapsedConfig.cornerStyle = .capsule
+        signatureCollapsedButton.configuration = collapsedConfig
+        signatureCollapsedButton.layer.cornerRadius = 13
+        signatureCollapsedButton.layer.cornerCurve = .continuous
+        signatureCollapsedButton.layer.borderWidth = 0.5
+        signatureCollapsedButton.clipsToBounds = true
+        signatureCollapsedButton.accessibilityIdentifier = "detail-signature-toggle"
+        signatureCollapsedButton.setContentHuggingPriority(.required, for: .horizontal)
+        signatureCollapsedButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        signatureCollapsedButton.isHidden = true
+        signatureCollapsedButton.addTarget(self, action: #selector(toggleSignatureTapped), for: .touchUpInside)
 
-        signatureToggleContainer.addSubview(signatureToggleHairline)
-        signatureToggleContainer.addSubview(signatureToggleButton)
-        signatureToggleLeading = signatureToggleHairline.leadingAnchor.constraint(equalTo: signatureToggleContainer.leadingAnchor)
+        signatureCollapsedRow.axis = .horizontal
+        signatureCollapsedRow.alignment = .center
+        signatureCollapsedRow.addArrangedSubview(signatureCollapsedButton)
+        signatureCollapsedRow.addArrangedSubview(UIView())
+        signatureCollapsedRow.isHidden = true
+
+        // 展开态：圆角轻卡片容器（左上角「签名」、右上角「收起 ⌃」、下方挂载签名正文）。
+        signatureExpandedCard.backgroundColor = .secondarySystemBackground
+        signatureExpandedCard.layer.cornerRadius = 10
+        signatureExpandedCard.layer.cornerCurve = .continuous
+        signatureExpandedCard.layer.borderWidth = 0.5
+        signatureExpandedCard.clipsToBounds = true
+        signatureExpandedCard.isHidden = true
+
+        signatureCardTitleLabel.text = "签名"
+        signatureCardTitleLabel.textColor = .secondaryLabel
+        signatureCardTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        var collapseConfig = UIButton.Configuration.plain()
+        collapseConfig.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 2)
+        collapseConfig.imagePlacement = .trailing
+        collapseConfig.imagePadding = 3
+        signatureCollapseButton.configuration = collapseConfig
+        signatureCollapseButton.accessibilityIdentifier = "detail-signature-toggle"
+        signatureCollapseButton.translatesAutoresizingMaskIntoConstraints = false
+        signatureCollapseButton.isHidden = true
+        signatureCollapseButton.addTarget(self, action: #selector(toggleSignatureTapped), for: .touchUpInside)
+
+        signatureContentHost.axis = .vertical
+        signatureContentHost.spacing = 4
+        signatureContentHost.translatesAutoresizingMaskIntoConstraints = false
+
+        signatureExpandedCard.addSubview(signatureCardTitleLabel)
+        signatureExpandedCard.addSubview(signatureCollapseButton)
+        signatureExpandedCard.addSubview(signatureContentHost)
+
+        signatureSectionView.addArrangedSubview(signatureCollapsedRow)
+        signatureSectionView.addArrangedSubview(signatureExpandedCard)
+
         NSLayoutConstraint.activate([
-            signatureToggleLeading,
-            signatureToggleHairline.trailingAnchor.constraint(equalTo: signatureToggleContainer.trailingAnchor),
-            signatureToggleHairline.topAnchor.constraint(equalTo: signatureToggleContainer.topAnchor, constant: 2),
-            signatureToggleHairline.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
+            signatureCardTitleLabel.leadingAnchor.constraint(equalTo: signatureExpandedCard.leadingAnchor, constant: 10),
+            signatureCardTitleLabel.topAnchor.constraint(equalTo: signatureExpandedCard.topAnchor, constant: 8),
 
-            signatureToggleButton.leadingAnchor.constraint(equalTo: signatureToggleHairline.leadingAnchor),
-            signatureToggleButton.topAnchor.constraint(equalTo: signatureToggleHairline.bottomAnchor, constant: 2),
-            signatureToggleButton.bottomAnchor.constraint(equalTo: signatureToggleContainer.bottomAnchor),
-            signatureToggleButton.trailingAnchor.constraint(lessThanOrEqualTo: signatureToggleContainer.trailingAnchor)
+            signatureCollapseButton.trailingAnchor.constraint(equalTo: signatureExpandedCard.trailingAnchor, constant: -8),
+            signatureCollapseButton.centerYAnchor.constraint(equalTo: signatureCardTitleLabel.centerYAnchor),
+            signatureCollapseButton.leadingAnchor.constraint(greaterThanOrEqualTo: signatureCardTitleLabel.trailingAnchor, constant: 8),
+
+            signatureContentHost.leadingAnchor.constraint(equalTo: signatureExpandedCard.leadingAnchor, constant: 10),
+            signatureContentHost.trailingAnchor.constraint(equalTo: signatureExpandedCard.trailingAnchor, constant: -10),
+            signatureContentHost.topAnchor.constraint(equalTo: signatureCardTitleLabel.bottomAnchor, constant: 6),
+            signatureContentHost.bottomAnchor.constraint(equalTo: signatureExpandedCard.bottomAnchor, constant: -9)
         ])
-        updateSignatureToggleAppearance()
+        applySignaturePresentationState()
+        updateSignatureSurfaceBorders()
     }
 
-    private func updateSignatureToggleAppearance() {
-        var config = signatureToggleButton.configuration ?? .plain()
-        let title = isSignatureExpanded ? "收起签名" : "展开签名"
-        let symbolName = isSignatureExpanded ? "chevron.up" : "chevron.down"
+    private func applySignaturePresentationState() {
         let font = AppTypography.commentMetadataFont()
-        config.title = title
-        config.setTitleFont(font)
-        config.image = UIImage(
-            systemName: symbolName,
+
+        var collapsedConfig = signatureCollapsedButton.configuration ?? .plain()
+        collapsedConfig.title = "签名 · 点击展开"
+        collapsedConfig.setTitleFont(font)
+        collapsedConfig.image = UIImage(
+            systemName: "chevron.down",
             withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small)
         )
-        config.baseForegroundColor = isSignatureExpanded ? .secondaryLabel : .tertiaryLabel
-        signatureToggleButton.configuration = config
-        signatureToggleButton.accessibilityLabel = title
+        collapsedConfig.baseForegroundColor = .secondaryLabel
+        collapsedConfig.background.backgroundColor = .secondarySystemBackground
+        signatureCollapsedButton.configuration = collapsedConfig
+        signatureCollapsedButton.accessibilityLabel = "展开签名"
+
+        signatureCardTitleLabel.font = font
+        var collapseConfig = signatureCollapseButton.configuration ?? .plain()
+        collapseConfig.title = "收起"
+        collapseConfig.setTitleFont(font)
+        collapseConfig.image = UIImage(
+            systemName: "chevron.up",
+            withConfiguration: UIImage.SymbolConfiguration(font: font, scale: .small)
+        )
+        collapseConfig.baseForegroundColor = .systemBlue
+        signatureCollapseButton.configuration = collapseConfig
+        signatureCollapseButton.accessibilityLabel = "收起签名"
+
+        if signatureSectionView.isHidden {
+            signatureCollapsedRow.isHidden = true
+            signatureCollapsedButton.isHidden = true
+            signatureCollapseButton.isHidden = true
+            signatureExpandedCard.isHidden = true
+        } else if isSignatureExpanded {
+            signatureCollapsedRow.isHidden = true
+            signatureCollapsedButton.isHidden = true
+            signatureExpandedCard.isHidden = false
+            signatureCollapseButton.isHidden = false
+        } else {
+            signatureCollapsedRow.isHidden = false
+            signatureCollapsedButton.isHidden = false
+            signatureExpandedCard.isHidden = true
+            signatureCollapseButton.isHidden = true
+        }
+        updateSignatureSurfaceBorders()
+    }
+
+    private func updateSignatureSurfaceBorders() {
+        let borderColor = UIColor.separator.withAlphaComponent(traitCollection.userInterfaceStyle == .dark ? 0.55 : 0.38)
+            .resolvedColor(with: traitCollection).cgColor
+        signatureCollapsedButton.layer.borderColor = borderColor
+        signatureExpandedCard.layer.borderColor = borderColor
     }
 
     @objc private func toggleSignatureTapped() {
         guard let html = pendingSignatureHTML, let floor = request else { return }
         isSignatureExpanded.toggle()
-        updateSignatureToggleAppearance()
+        applySignaturePresentationState()
         if isSignatureExpanded {
             loadSignature(html, pointSize: pendingSignaturePointSize, for: floor)
             onSignatureExpansionChange?(true)
@@ -831,7 +956,10 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         signatureTask?.cancel()
         signatureStack?.removeFromSuperview()
         signatureStack = nil
-        let appearance = DetailTextAppearance(width: floor.appearance.width, pointSize: pointSize,
+        let usesCardContainer = !signatureExpandedCard.isHidden
+        let cardHorizontalPadding: CGFloat = usesCardContainer ? 20 : 0
+        let signatureWidth = max(1, floor.appearance.width - cardHorizontalPadding)
+        let appearance = DetailTextAppearance(width: signatureWidth, pointSize: pointSize,
                                               scale: floor.appearance.scale, dark: floor.appearance.dark)
         let request = DetailFloorRequest(id: floor.id, version: floor.version, source: .init(html: html, visibleMarkdown: nil),
                                          appearance: appearance, baseURL: floor.baseURL)
@@ -855,15 +983,20 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
             signature.viewport = self.body.viewport
             self.signatureStack = signature
             signature.accessibilityIdentifier = "detail-signature"
-            signature.isLayoutMarginsRelativeArrangement = true
-            signature.directionalLayoutMargins = .init(top: 0, leading: self.textIndent, bottom: 0, trailing: 0)
-            let insertIndex = self.stack.arrangedSubviews.firstIndex(of: self.signatureToggleContainer).map { $0 + 1 } ?? 3
-            self.stack.insertArrangedSubview(signature, at: insertIndex)
+            if usesCardContainer {
+                signature.isLayoutMarginsRelativeArrangement = false
+                self.signatureContentHost.addArrangedSubview(signature)
+            } else {
+                signature.isLayoutMarginsRelativeArrangement = true
+                signature.directionalLayoutMargins = .init(top: 0, leading: self.textIndent, bottom: 0, trailing: 0)
+                let insertIndex = self.stack.arrangedSubviews.firstIndex(of: self.signatureSectionView).map { $0 + 1 } ?? 3
+                self.stack.insertArrangedSubview(signature, at: insertIndex)
+            }
             switch layout {
             case .native(let blocks):
-                signature.append(blocks, to: signature, width: floor.appearance.width)
+                signature.append(blocks, to: signature, width: signatureWidth)
             case .webpage(let blocks):
-                signature.appendLegacy(PostDetailViewController.styledSignatureBlocks(blocks), to: signature, width: floor.appearance.width)
+                signature.appendLegacy(PostDetailViewController.styledSignatureBlocks(blocks), to: signature, width: signatureWidth)
             }
             signature.refreshPlayback()
             self.didInstall?()
@@ -874,6 +1007,63 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         let size = CGSize(width: width - 2 * PostDetailContentLayout.horizontalInset, height: UIView.layoutFittingCompressedSize.height)
         let measured = stack.systemLayoutSizeFitting(size, withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
         return ceil(measured.height + topInset.constant + bottomInset)
+    }
+}
+
+/// 作者等级微胶囊：按等级区分语义色（Lv0–1 暖橙提醒，Lv2–3 灰，Lv4–5 青蓝，Lv6+ 靛紫），自动适配深浅色模式。
+final class AuthorLevelBadgeLabel: UILabel {
+    private let insets = UIEdgeInsets(top: 1.5, left: 5.5, bottom: 1.5, right: 5.5)
+    private var currentRank = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "detail-author-level-badge"
+        layer.cornerRadius = 5
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+        textAlignment = .center
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(rank: Int, font: UIFont) {
+        currentRank = rank
+        text = "Lv\(rank)"
+        self.font = AppTypography.monospacedDigitFont(exactPointSize: font.pointSize, weight: .semibold)
+        accessibilityLabel = "等级 Lv\(rank)"
+        applyColors()
+    }
+
+    private func applyColors() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        switch currentRank {
+        case ...1:
+            textColor = isDark ? .systemOrange : UIColor(red: 0.78, green: 0.43, blue: 0.04, alpha: 1)
+            backgroundColor = UIColor.systemOrange.withAlphaComponent(isDark ? 0.22 : 0.14)
+        case 2...3:
+            textColor = .secondaryLabel
+            backgroundColor = .tertiarySystemFill
+        case 4...5:
+            textColor = isDark ? .systemTeal : UIColor(red: 0.04, green: 0.45, blue: 0.56, alpha: 1)
+            backgroundColor = UIColor.systemTeal.withAlphaComponent(isDark ? 0.24 : 0.13)
+        default:
+            textColor = isDark ? .systemIndigo : UIColor(red: 0.32, green: 0.27, blue: 0.72, alpha: 1)
+            backgroundColor = UIColor.systemIndigo.withAlphaComponent(isDark ? 0.28 : 0.13)
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            applyColors()
+        }
+    }
+
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: insets)) }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + insets.left + insets.right, height: size.height + insets.top + insets.bottom)
     }
 }
 

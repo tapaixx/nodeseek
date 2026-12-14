@@ -171,15 +171,15 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         data.apply(snapshot, animatingDifferences: false)
     }
 
-    /// 异步拿到作者等级与注册时间后，就地更新可见楼层小字，不重建正文与签名。
+    /// 异步拿到作者等级与注册时间后，就地更新可见楼层的等级微胶囊与注册时间小字，不重建正文与签名。
     @objc private func authorProfileMetaDidUpdate(_ notification: Notification) {
         guard let uid = notification.userInfo?[PostAuthorProfileMetaStore.updatedUIDUserInfoKey] as? Int else { return }
-        let metaText = PostAuthorProfileMetaStore.shared.cachedMeta(for: uid)?.displayText()
+        let meta = PostAuthorProfileMetaStore.shared.cachedMeta(for: uid)
         for path in view.indexPathsForVisibleItems {
             guard let cell = view.cellForItem(at: path) as? DetailFloorListCell,
                   cell.authorID == uid,
                   let key = cell.request?.id else { continue }
-            cell.updateAuthorMeta(metaText)
+            cell.updateAuthorMeta(rank: meta?.rank, joinDateText: meta?.joinDateText())
             heights[key]?.isSettled = false
             updateHeight(cell, key: key)
         }
@@ -386,7 +386,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         let authorAvatarURL = comment.map(\.avatarURL) ?? page.currentHeaderContent?.avatarURL
         let authorID = PostAuthorProfileMeta.memberID(from: authorProfileURL, avatarURL: authorAvatarURL)
         cell.authorID = authorID
-        let authorMetaText = authorID.flatMap { PostAuthorProfileMetaStore.shared.cachedMeta(for: $0)?.displayText() }
+        let authorMeta = authorID.flatMap { PostAuthorProfileMetaStore.shared.cachedMeta(for: $0) }
         if let authorID {
             PostAuthorProfileMetaStore.shared.prefetchIfNeeded(uid: authorID, referer: page.baseURL)
         }
@@ -396,7 +396,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         ) { [weak page] in page?.handleContentLinkTap($0) })
         cell.configureHeader(title: title, requiredLevel: requiredLevel, name: author, isPoster: isPoster, badges: badges, time: time,
                              floor: floor, isHot: isHot, isPinnedCopy: comment?.isPinnedCopy == true, showsRiskWarning: showsRiskWarning,
-                             authorMetaText: authorMetaText)
+                             authorRank: authorMeta?.rank, authorJoinDateText: authorMeta?.joinDateText())
         let sourceFloor = comment.flatMap(CommentReplyRelationParser.floorNumber(for:)) ?? 0
         cell.body.onLink = { [weak page] in page?.handleContentLinkTap($0, floor: sourceFloor) }
         cell.body.onSignatureLinks = { [weak page] in page?.handleSignatureLinkCandidatesTap($0) }

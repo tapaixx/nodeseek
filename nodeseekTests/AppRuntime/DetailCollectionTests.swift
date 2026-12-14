@@ -756,7 +756,7 @@ final class DetailCollectionTests: XCTestCase {
         for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(cell.isSettled)
         // 签名默认折叠，先展开再验证重排期间保持展开态高度。
-        let toggle = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature-toggle" } as? UIButton)
+        let toggle = try XCTUnwrap(allSubviews(cell.contentView).compactMap { $0 as? UIButton }.first { !$0.isHidden && $0.accessibilityIdentifier == "detail-signature-toggle" })
         toggle.sendActions(for: .touchUpInside)
         for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(cell.isSettled)
@@ -812,24 +812,26 @@ final class DetailCollectionTests: XCTestCase {
         let cell = try await waitForCell(list, at: path)
         for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
 
-        // 作者等级和注册时间小字已展示在楼层元信息行
+        // 作者等级微胶囊与注册时间小字各自独立展示
+        let levelBadge = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-author-level-badge" } as? UILabel)
+        XCTAssertFalse(levelBadge.isHidden)
+        XCTAssertEqual(levelBadge.text, "Lv4")
         let metaLabel = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-floor-metadata" } as? UILabel)
         let metaText = metaLabel.attributedText?.string ?? metaLabel.text ?? ""
-        XCTAssertTrue(metaText.contains("Lv4"))
         XCTAssertTrue(metaText.contains("2023-05-12 注册"))
 
         // 签名默认折叠，未挂载签名内容，点击展开后再挂载，再次点击收起
-        let toggle = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature-toggle" } as? UIButton)
-        XCTAssertFalse(toggle.isHidden)
+        let expandToggle = try XCTUnwrap(allSubviews(cell.contentView).compactMap { $0 as? UIButton }.first { !$0.isHidden && $0.accessibilityIdentifier == "detail-signature-toggle" })
         XCTAssertNil(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
 
-        toggle.sendActions(for: .touchUpInside)
+        expandToggle.sendActions(for: .touchUpInside)
         for _ in 0..<150 where allSubviews(cell.contentView).first(where: { $0.accessibilityIdentifier == "detail-signature" }) == nil {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertNotNil(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
 
-        toggle.sendActions(for: .touchUpInside)
+        let collapseToggle = try XCTUnwrap(allSubviews(cell.contentView).compactMap { $0 as? UIButton }.first { !$0.isHidden && $0.accessibilityIdentifier == "detail-signature-toggle" })
+        collapseToggle.sendActions(for: .touchUpInside)
         XCTAssertNil(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
     }
 
@@ -861,7 +863,7 @@ final class DetailCollectionTests: XCTestCase {
         XCTAssertFalse(covered())
         window.layoutIfNeeded()
         // 签名默认折叠，点开折叠条后再验证签名链接的放大热区。
-        let toggle = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature-toggle" } as? UIButton)
+        let toggle = try XCTUnwrap(allSubviews(cell.contentView).compactMap { $0 as? UIButton }.first { !$0.isHidden && $0.accessibilityIdentifier == "detail-signature-toggle" })
         toggle.sendActions(for: .touchUpInside)
         for _ in 0..<200 where !cell.isSettled || allSubviews(cell.contentView).first(where: { $0.accessibilityIdentifier == "detail-signature" }) == nil {
             try await Task.sleep(nanoseconds: 10_000_000)
