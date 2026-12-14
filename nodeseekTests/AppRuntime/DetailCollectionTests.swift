@@ -629,6 +629,111 @@ final class DetailCollectionTests: XCTestCase {
         XCTAssertEqual(spy.didApproachCommentEndCount, 2)
     }
 
+    func testBackscrollReusesSettledHeightUntilContentChanges() async throws {
+        let page = PostDetailViewController(presenter: SpyPostDetailPresenter())
+        let window = try pagingWindow(for: page)
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let host = page.collectionList
+        let list = host.view
+        list.isPrefetchingEnabled = false
+        var measurements: [String: Int] = [:]
+        host.onMeasureFloor = { measurements[$0, default: 0] += 1 }
+        let detail = makePagedDetail(1...35, pageNumber: 1, next: nil)
+        page.render(detail: detail)
+        window.layoutIfNeeded()
+        let path = try XCTUnwrap(page.indexPathForCurrentPageAnchor("1"))
+        func settledCell() async throws -> DetailFloorListCell {
+            let cell: DetailFloorListCell = try await waitForCell(list) {
+                list.indexPath(for: $0) == path && $0.isSettled
+            }
+            // 高度回写在正文安装后的下一轮主队列执行。
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            list.layoutIfNeeded()
+            return cell
+        }
+        let first = try await settledCell()
+        let request = try XCTUnwrap(first.request)
+        let initial = first.bounds.height
+        let count = try XCTUnwrap(measurements[request.id])
+        let distant = try XCTUnwrap(page.indexPathForCurrentPageAnchor("30"))
+        list.scrollToItem(at: distant, at: .top, animated: false)
+        list.layoutIfNeeded()
+        XCTAssertFalse(list.indexPathsForVisibleItems.contains(path))
+        list.scrollToItem(at: path, at: .top, animated: false)
+        let reused = try await settledCell()
+        XCTAssertNotEqual(reused.request?.version, request.version)
+        XCTAssertEqual(reused.bounds.height, initial)
+        XCTAssertEqual(measurements[request.id], count)
+
+        let extra = UIView()
+        extra.heightAnchor.constraint(equalToConstant: 80).isActive = true
+        reused.body.addArrangedSubview(extra)
+        reused.body.onSizeChange?()
+        let resized = try await settledCell()
+        XCTAssertGreaterThan(resized.bounds.height, initial)
+        XCTAssertEqual(measurements[request.id], count + 1)
+
+        let text = String(repeating: "编辑后的长评论。", count: 60)
+        let edited = Comment(id: "1", anchorID: "1", authorName: "Alice", avatarURL: nil,
+                             floorText: "#1", createdAtText: nil, contentHTML: text, markdown: text, hasVisibleMarkdown: true)
+        page.refreshCurrentCommentPage(detail: PostDetail(id: "10", title: "分页", authorName: "Bob", avatarURL: nil,
+            metadataText: nil, contentHTML: "主楼", comments: [edited] + detail.comments.dropFirst()))
+        let updated = try await settledCell()
+        XCTAssertGreaterThan(updated.bounds.height, initial + 100)
+        XCTAssertGreaterThan(measurements[request.id] ?? 0, count + 1)
+    }
+
+    func testBackscrollRemeasuresPlaceholderWhenImageSizeBecameKnownOffscreen() async throws {
+        // 让本楼请求一直等待，只有离屏期间写入的尺寸会影响回滑布局。
+        let server = try await LocalHTTPFixtureServer.start(routes: ["/image.png": .init(hangs: true)])
+        defer { server.stop() }
+        for imageHeight: CGFloat in [300, 1200] {
+            let page = PostDetailViewController(presenter: SpyPostDetailPresenter())
+            let window = try pagingWindow(for: page)
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let list = page.collectionList.view
+            list.isPrefetchingEnabled = false
+            let url = server.url("/image.png?height=\(imageHeight)")
+            let text = "![图](\(url.absoluteString))"
+            let replies = makePagedDetail(1...30, pageNumber: 1, next: nil).comments
+            page.render(detail: PostDetail(id: "10", title: "图文", authorName: "Bob", avatarURL: nil,
+                metadataText: nil, contentHTML: text, visibleMarkdown: text, comments: replies))
+            window.layoutIfNeeded()
+            let header = try XCTUnwrap(page.indexPathForCurrentPageAnchor("0"))
+            let distant = try XCTUnwrap(page.indexPathForCurrentPageAnchor("25"))
+            func installedHeader() async throws -> DetailFloorListCell {
+                let cell: DetailFloorListCell = try await waitForCell(list) {
+                    list.indexPath(for: $0) == header && $0.contentInstalled
+                }
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.main.async { continuation.resume() }
+                }
+                list.layoutIfNeeded()
+                return cell
+            }
+            let first = try await installedHeader()
+            XCTAssertFalse(first.canReuseHeight)
+            let initial = first.bounds.height
+            let version = try XCTUnwrap(first.request?.version)
+            XCTAssertNil(page.cachedDetailImageSize(for: url))
+            list.scrollToItem(at: distant, at: .top, animated: false)
+            list.layoutIfNeeded()
+            XCTAssertFalse(list.indexPathsForVisibleItems.contains(header))
+
+            // 主楼离屏期间，其他楼层或楼中楼已拿到同图尺寸。回滑时图片回调不会再改变约束。
+            page.cacheDetailImageSize(CGSize(width: 1200, height: imageHeight), for: url)
+            list.scrollToItem(at: header, at: .top, animated: false)
+            let rebound = try await installedHeader()
+            XCTAssertTrue(rebound.canReuseHeight)
+            XCTAssertNotEqual(rebound.request?.version, version)
+            let expected = rebound.measuredHeight(width: list.bounds.width)
+            XCTAssertNotEqual(expected, initial)
+            XCTAssertEqual(rebound.bounds.height, expected, accuracy: 1)
+        }
+    }
+
     func testMeasuredFloorKeepsItsHeightWhileSignatureReloads() async throws {
         let settings = PostSignatureDisplaySettings.shared
         let previous = settings.showsSignatures
@@ -650,6 +755,11 @@ final class DetailCollectionTests: XCTestCase {
         let cell = try await waitForCell(list, at: path)
         for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(cell.isSettled)
+        // 签名默认折叠，先展开再验证重排期间保持展开态高度。
+        let toggle = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature-toggle" } as? UIButton)
+        toggle.sendActions(for: .touchUpInside)
+        for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(cell.isSettled)
         try await Task.sleep(nanoseconds: 50_000_000)
         list.layoutIfNeeded()
         let height = cell.bounds.height
@@ -666,6 +776,61 @@ final class DetailCollectionTests: XCTestCase {
         XCTAssertTrue(reconfigured.contentInstalled)
         XCTAssertFalse(reconfigured.isSettled)
         XCTAssertEqual(reconfigured.bounds.height, height, accuracy: 1)
+    }
+
+    /// 签名默认折叠、点击展开与收起，以及作者等级和注册时间小字显示。
+    func testSignatureStartsCollapsedAndAuthorMetaDisplays() async throws {
+        let settings = PostSignatureDisplaySettings.shared
+        let previous = settings.showsSignatures
+        settings.setShowsSignatures(true)
+        defer { settings.setShowsSignatures(previous) }
+
+        let metaStore = PostAuthorProfileMetaStore.shared
+        let joinDate = try XCTUnwrap(PostAuthorProfileMeta.parseCreatedAt("2023-05-12T08:15:00.000Z"))
+        metaStore.store(PostAuthorProfileMeta(uid: 53619, rank: 4, createdAt: joinDate, fetchedAt: Date()))
+        defer { metaStore.clearCache() }
+
+        let page = PostDetailViewController(presenter: SpyPostDetailPresenter())
+        let window = try pagingWindow(for: page)
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let comment = Comment(
+            id: "11", anchorID: "11", authorName: "Alice",
+            avatarURL: URL(string: "https://www.nodeseek.com/avatar/53619.png"),
+            authorProfileURL: URL(string: "https://www.nodeseek.com/space/53619"),
+            floorText: "#11", createdAtText: "3min ago",
+            contentHTML: "<p>正文内容</p>", signatureHTML: "<p>我的个人签名</p>",
+            markdown: "正文内容", hasVisibleMarkdown: true
+        )
+        page.render(detail: PostDetail(
+            id: "1", title: "测试", authorName: "Bob", avatarURL: nil,
+            metadataText: nil, contentHTML: "主帖", visibleMarkdown: "主帖", comments: [comment]
+        ))
+        let list = try XCTUnwrap(page.collectionList.view)
+        window.layoutIfNeeded()
+        let path = try XCTUnwrap(page.indexPathForCurrentPageAnchor("11"))
+        let cell = try await waitForCell(list, at: path)
+        for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
+
+        // 作者等级和注册时间小字已展示在楼层元信息行
+        let metaLabel = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-floor-metadata" } as? UILabel)
+        let metaText = metaLabel.attributedText?.string ?? metaLabel.text ?? ""
+        XCTAssertTrue(metaText.contains("Lv4"))
+        XCTAssertTrue(metaText.contains("2023-05-12 注册"))
+
+        // 签名默认折叠，未挂载签名内容，点击展开后再挂载，再次点击收起
+        let toggle = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature-toggle" } as? UIButton)
+        XCTAssertFalse(toggle.isHidden)
+        XCTAssertNil(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
+
+        toggle.sendActions(for: .touchUpInside)
+        for _ in 0..<150 where allSubviews(cell.contentView).first(where: { $0.accessibilityIdentifier == "detail-signature" }) == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotNil(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
+
+        toggle.sendActions(for: .touchUpInside)
+        XCTAssertNil(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
     }
 
     /// 签名字小、链接挨得近：沿用旧版放大点击区，点到几个链接的重叠处时弹出选择面板，只命中一个时直接打开。
@@ -694,6 +859,13 @@ final class DetailCollectionTests: XCTestCase {
         func covered() -> Bool { window.subviewsRecursive.contains { $0.accessibilityIdentifier == "post-detail-reveal-cover" } }
         for _ in 0..<300 where covered() { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertFalse(covered())
+        window.layoutIfNeeded()
+        // 签名默认折叠，点开折叠条后再验证签名链接的放大热区。
+        let toggle = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature-toggle" } as? UIButton)
+        toggle.sendActions(for: .touchUpInside)
+        for _ in 0..<200 where !cell.isSettled || allSubviews(cell.contentView).first(where: { $0.accessibilityIdentifier == "detail-signature" }) == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         window.layoutIfNeeded()
         let signatureView = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-signature" })
         let text = try XCTUnwrap(allSubviews(signatureView).compactMap { $0 as? DetailSelectableTextView }.first, "签名没有用 TextKit 渲染")

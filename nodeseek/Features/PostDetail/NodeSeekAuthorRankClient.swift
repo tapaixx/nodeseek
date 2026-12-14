@@ -39,6 +39,16 @@ final class NodeSeekAuthorRankClient: PostAuthorRankLoading {
         guard result.success else {
             throw NodeSeekAuthorRankClientError.unsuccessfulResponse
         }
+        if let detail = result.detail, detail.rank != nil || detail.createdAt != nil {
+            PostAuthorProfileMetaStore.shared.store(
+                PostAuthorProfileMeta(
+                    uid: authorID,
+                    rank: detail.rank,
+                    createdAt: PostAuthorProfileMeta.parseCreatedAt(detail.createdAt),
+                    fetchedAt: Date()
+                )
+            )
+        }
         return result.detail?.rank
     }
 
@@ -48,6 +58,12 @@ final class NodeSeekAuthorRankClient: PostAuthorRankLoading {
 
         struct Detail: Decodable {
             let rank: Int?
+            let createdAt: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case rank
+                case createdAt = "created_at"
+            }
         }
     }
 }
