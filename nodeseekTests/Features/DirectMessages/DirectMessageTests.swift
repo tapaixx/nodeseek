@@ -288,6 +288,22 @@ struct DirectMessageTests {
         #expect(DirectMessageURLProtocol.request == nil)
     }
 
+    @Test func timestampFormatsExactSecondsForAllRanges() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let locale = Locale(identifier: "zh_CN")
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 15, minute: 30, second: 45)))
+        let today = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9, minute: 8, second: 7)))
+        let yesterday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 21, minute: 5, second: 39)))
+        let sameYear = try #require(calendar.date(from: DateComponents(year: 2026, month: 5, day: 1, hour: 11, minute: 22, second: 33)))
+        let lastYear = try #require(calendar.date(from: DateComponents(year: 2025, month: 3, day: 4, hour: 16, minute: 44, second: 55)))
+
+        #expect(DirectMessageTimestamp.formatted(today, now: now, locale: locale, calendar: calendar).contains("09:08:07"))
+        #expect(DirectMessageTimestamp.formatted(yesterday, now: now, locale: locale, calendar: calendar).contains("21:05:39"))
+        #expect(DirectMessageTimestamp.formatted(sameYear, now: now, locale: locale, calendar: calendar).contains("11:22:33"))
+        #expect(DirectMessageTimestamp.formatted(lastYear, now: now, locale: locale, calendar: calendar).contains("16:44:55"))
+    }
+
     private func makeClient() async throws -> (DirectMessageClient, CurrentAccountStore, DirectMessageIdentity) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DirectMessageURLProtocol.self]

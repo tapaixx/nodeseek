@@ -60,6 +60,7 @@ final class DirectMessageCell: UITableViewCell {
         dateLabel.textColor = .secondaryLabel
         dateLabel.textAlignment = .center
         dateLabel.numberOfLines = 0
+        dateLabel.accessibilityIdentifier = "direct-message-timestamp"
         let dateStack = UIStackView(arrangedSubviews: [dateLabel])
         dateStack.axis = .vertical
         dateStack.translatesAutoresizingMaskIntoConstraints = false
@@ -201,8 +202,8 @@ final class DirectMessageCell: UITableViewCell {
     ) {
         NSLayoutConstraint.deactivate(fromCurrentUser ? incoming : outgoing)
         NSLayoutConstraint.activate(fromCurrentUser ? outgoing : incoming)
-        dateTop.constant = showDate ? 14 : 0
-        messageSpacing.constant = showDate ? 10 : (isContinuation ? 3 : 12)
+        dateTop.constant = showDate ? (isContinuation ? 6 : 12) : 0
+        messageSpacing.constant = showDate ? 5 : (isContinuation ? 3 : 12)
 
         retrySync = onRetrySync
         switch (fromCurrentUser, sendingStatus) {
@@ -224,7 +225,7 @@ final class DirectMessageCell: UITableViewCell {
             continuesAbove: isContinuation,
             continuesBelow: continuesBelow
         )
-        dateLabel.font = Self.font(.footnote, weight: .medium)
+        dateLabel.font = AppTypography.monospacedDigitFont(basePointSize: 11, weight: .medium)
         dateLabel.isHidden = !showDate
         dateLabel.text = showDate ? DirectMessageTimestamp.formatted(message.createdAt) : nil
         configureAvatar(for: message.senderID, name: senderName, showsAvatar: showAvatar, open: openSender)
@@ -422,77 +423,118 @@ private final class DirectMessageBubbleView: UIView {
     }
 }
 
-/// 按系统区域自动本地化的聊天时间格式化，缓存格式化器避免滚动抖动。
+/// 按系统区域自动本地化的聊天时间格式化（精确到秒），缓存格式化器避免滚动抖动。
 @MainActor
-private enum DirectMessageTimestamp {
+enum DirectMessageTimestamp {
     private static var cachedLocaleID = Locale.current.identifier
-    private static var timeFormatter = makeTimeFormatter()
-    private static var relativeFormatter = makeRelativeFormatter()
-    private static var weekdayFormatter = makeWeekdayFormatter()
-    private static var yearMonthDayFormatter = makeYearMonthDayFormatter()
-    private static var fullFormatter = makeFullFormatter()
+    private static var timeFormatter = makeTimeFormatter(locale: .current)
+    private static var relativeFormatter = makeRelativeFormatter(locale: .current)
+    private static var weekdayFormatter = makeWeekdayFormatter(locale: .current)
+    private static var yearMonthDayFormatter = makeYearMonthDayFormatter(locale: .current)
+    private static var fullFormatter = makeFullFormatter(locale: .current)
 
-    static func formatted(_ date: Date, now: Date = .now) -> String {
-        ensureLocale()
-        let calendar = Calendar.current
-        if calendar.isDateInToday(date) {
-            return timeFormatter.string(from: date)
+    static func formatted(
+        _ date: Date,
+        now: Date = .now,
+        locale: Locale? = nil,
+        calendar: Calendar = .current
+    ) -> String {
+        if let locale {
+            return format(date, now: now, calendar: calendar,
+                          time: makeTimeFormatter(locale: locale, timeZone: calendar.timeZone),
+                          relative: makeRelativeFormatter(locale: locale, timeZone: calendar.timeZone),
+                          weekday: makeWeekdayFormatter(locale: locale, timeZone: calendar.timeZone),
+                          yearMonthDay: makeYearMonthDayFormatter(locale: locale, timeZone: calendar.timeZone),
+                          full: makeFullFormatter(locale: locale, timeZone: calendar.timeZone))
         }
-        if calendar.isDateInYesterday(date) {
-            return relativeFormatter.string(from: date)
+        ensureLocale()
+        return format(date, now: now, calendar: calendar,
+                      time: timeFormatter,
+                      relative: relativeFormatter,
+                      weekday: weekdayFormatter,
+                      yearMonthDay: yearMonthDayFormatter,
+                      full: fullFormatter)
+    }
+
+    private static func format(
+        _ date: Date,
+        now: Date,
+        calendar: Calendar,
+        time: DateFormatter,
+        relative: DateFormatter,
+        weekday: DateFormatter,
+        yearMonthDay: DateFormatter,
+        full: DateFormatter
+    ) -> String {
+        if calendar.isDate(date, inSameDayAs: now) {
+            return time.string(from: date)
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return relative.string(from: date)
         }
         if let weekAgo = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)),
            date >= weekAgo, date < now {
-            return weekdayFormatter.string(from: date)
+            return weekday.string(from: date)
         }
         if calendar.isDate(date, equalTo: now, toGranularity: .year) {
-            return yearMonthDayFormatter.string(from: date)
+            return yearMonthDay.string(from: date)
         }
-        return fullFormatter.string(from: date)
+        return full.string(from: date)
     }
 
     private static func ensureLocale() {
         let current = Locale.current.identifier
         guard cachedLocaleID != current else { return }
         cachedLocaleID = current
-        timeFormatter = makeTimeFormatter()
-        relativeFormatter = makeRelativeFormatter()
-        weekdayFormatter = makeWeekdayFormatter()
-        yearMonthDayFormatter = makeYearMonthDayFormatter()
-        fullFormatter = makeFullFormatter()
+        timeFormatter = makeTimeFormatter(locale: .current)
+        relativeFormatter = makeRelativeFormatter(locale: .current)
+        weekdayFormatter = makeWeekdayFormatter(locale: .current)
+        yearMonthDayFormatter = makeYearMonthDayFormatter(locale: .current)
+        fullFormatter = makeFullFormatter(locale: .current)
     }
 
-    private static func makeTimeFormatter() -> DateFormatter {
+    private static func makeTimeFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
         formatter.dateStyle = .none
-        formatter.timeStyle = .short
+        formatter.timeStyle = .medium
         return formatter
     }
 
-    private static func makeRelativeFormatter() -> DateFormatter {
+    private static func makeRelativeFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
         formatter.dateStyle = .short
-        formatter.timeStyle = .short
+        formatter.timeStyle = .medium
         formatter.doesRelativeDateFormatting = true
         return formatter
     }
 
-    private static func makeWeekdayFormatter() -> DateFormatter {
+    private static func makeWeekdayFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEEjmm")
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate("EEEjmmss")
         return formatter
     }
 
-    private static func makeYearMonthDayFormatter() -> DateFormatter {
+    private static func makeYearMonthDayFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("MMMd jmm")
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate("MMMd jmmss")
         return formatter
     }
 
-    private static func makeFullFormatter() -> DateFormatter {
+    private static func makeFullFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
         let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
         formatter.dateStyle = .medium
-        formatter.timeStyle = .short
+        formatter.timeStyle = .medium
         return formatter
     }
 }
