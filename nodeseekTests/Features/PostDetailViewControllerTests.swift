@@ -224,27 +224,34 @@ struct PostDetailViewControllerTests {
             authorBadgeTexts: ["临时禁言", "Dev"], avatarURL: nil,
             metadataText: "刚刚 · 交易", contentHTML: "正文", comments: []
         )
-        let header = PostDetailHeaderContent(detail: detail)
-        let updates = [
-            header.updatingFavoriteSubmitting(true),
-            header.updatingLikeReaction(count: 1, isClicked: true),
-            header.updatingChickenLegReaction(count: 1, isClicked: true),
-            header.updatingOpposeReaction(count: 1, isClicked: true)
-        ]
+        var header = PostDetailHeaderContent(detail: detail)
         #expect(header.authorBadgeTexts == detail.authorBadgeTexts)
-        for update in updates {
-            #expect(update.authorBadgeTexts == detail.authorBadgeTexts)
-        }
+        // 后续页的互动数据可能不带主楼的作者标签。
+        header.updateReactions(from: PostDetail(
+            id: detail.id, title: detail.title, authorName: detail.authorName, avatarURL: nil,
+            metadataText: nil, contentHTML: "", likeCount: 1, isLikeClicked: true,
+            chickenLegCount: 2, isChickenLegClicked: true, opposeCount: 3, isOpposeClicked: true,
+            favoriteCount: 4, isFavoriteCollected: true, comments: [], page: 2
+        ))
+        #expect(header.authorBadgeTexts == detail.authorBadgeTexts)
+        #expect(header.likeCount == 1 && header.isLikeClicked)
+        #expect(header.chickenLegCount == 2 && header.isChickenLegClicked)
+        #expect(header.opposeCount == 3 && header.isOpposeClicked)
+        #expect(header.favoriteCount == 4 && header.isFavoriteCollected)
     }
 
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
     func authorStatusBadgesUseSemanticColorsInBothThemes(style: UIUserInterfaceStyle) {
         UITraitCollection(userInterfaceStyle: style).performAsCurrent {
-            let texts = ["临时禁言", "永久禁言", "Dev", "新身份"]
-            for text in texts {
+            let statuses: [(String, UIColor)] = [
+                ("临时禁言", .systemRed), ("永久禁言", .systemRed), ("已封禁", .systemRed),
+                ("违规禁止", .systemRed), ("骗子", .systemRed), ("疑似骗子", .systemRed),
+                ("低信誉", .systemRed), ("跑路", .systemRed), ("疑似跑路", .systemRed),
+                ("已停用", .label), ("Dev", .label), ("新身份", .label)
+            ]
+            for (text, expected) in statuses {
                 let label = AuthorBadgeLabel()
                 label.configure(text, font: .preferredFont(forTextStyle: .caption1))
-                let expected: UIColor = text.contains("禁言") ? .systemRed : .label
                 #expect(label.textColor == expected)
             }
         }
@@ -450,7 +457,11 @@ struct PostDetailViewControllerTests {
 
         #expect(viewController.testRowCount(inSection: 0) == 4)
         #expect(viewController.authorFilterBannerText == "只看楼主的回复")
-        #expect(viewController.authorFilterMenuTitle(defaultTitle: "只看楼主") == "查看全部回复")
+        let actions = viewController.collectionList.floorActions(
+            page: viewController, cell: DetailFloorListCell(frame: .zero), comment: nil
+        )
+        #expect(actions.contains { $0.title == DetailListStrings.text("all") })
+        #expect(!actions.contains { $0.title == DetailListStrings.text("author-poster") })
         #expect(presenter.didApproachCommentEndCount == 0)
 
         // 筛选中任何入口都会回到全部回复。
@@ -1419,17 +1430,19 @@ struct PostDetailViewControllerTests {
             cell.addAction("favorite", symbol: collected ? "star.fill" : "star", count: collected ? 1 : 50, selected: collected) {
                 taps.append("favorite")
             }
-            let expected: [(String, String?, Bool)] = [
-                ("like", liked ? nil : "50", liked), ("chicken", "2", true),
-                ("oppose", "1", true), ("favorite", collected ? nil : "50", collected)
+            let expected: [(key: String, title: String?, spokenCount: String?, selected: Bool)] = [
+                ("like", liked ? nil : " 50", liked ? "1" : "50", liked),
+                ("chicken", " 2", "2", true),
+                ("oppose", " 1", "1", true),
+                ("favorite", collected ? nil : " 50", collected ? nil : "50", collected)
             ]
-            for (key, value, selected) in expected {
+            for (key, title, spokenCount, selected) in expected {
                 let button = try #require(cell.contentView.allSubviews(of: UIButton.self).first {
                     $0.accessibilityLabel == DetailListStrings.text(key)
                 })
-                #expect(button.accessibilityValue == value)
+                #expect(button.accessibilityValue == spokenCount)
                 #expect(button.accessibilityTraits.contains(.selected) == selected)
-                #expect(button.title(for: .normal) == value.map { " " + $0 })
+                #expect(button.title(for: .normal) == title)
                 #expect(button.image(for: .normal) != nil)
                 button.sendActions(for: .touchUpInside)
             }
@@ -2038,6 +2051,13 @@ struct PostDetailViewControllerTests {
         )
 
         #expect(detail.comments.first?.anchorID == "4")
+    }
+
+    @Test func talkLinkInPostOpensNativeConversation() throws {
+        let controller = PostDetailViewController(presenter: SpyPostDetailPresenter())
+        let navigation = UINavigationController(rootViewController: controller)
+        controller.handleContentLinkTap(try #require(URL(string: "/notification#/message?to=72248&mode=talk")))
+        #expect((navigation.topViewController as? DirectMessageViewController)?.peerID == 72248)
     }
 
     @Test func resolvesOtherNodeSeekLinksToWebView() throws {
@@ -2766,8 +2786,9 @@ struct PostDetailViewControllerTests {
             ))
             let sample = try #require(cgImage.cropping(to: CGRect(x: 20, y: 200, width: 1, height: 1)))
             context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            #expect(pixel[0] > 240)
-            #expect(pixel[2] < 15)
+            // 顶部色块是红色。深色模式可能降低亮度，但不会把红色变成下半部的蓝色。
+            #expect(pixel[0] > 100)
+            #expect(pixel[1] < 15 && pixel[2] < 15)
         }
 
         view.applyLoadedImage(DetailInlineImageResult(image: thumbnail, resolvedKind: .report))
@@ -2851,7 +2872,7 @@ struct PostDetailViewControllerTests {
         let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { _ in }
         block.applyLoadedImage(.init(image: thumbnail, resolvedKind: nil, originalSize: original))
         #expect(invalidated)
-        #expect(height.constant == DetailImageLayout.presentation(for: original, maxWidth: width, kind: .normal).size.height)
+        #expect(height.constant == ceil(DetailImageLayout.presentation(for: original, maxWidth: width, kind: .normal).size.height))
     }
 
     @Test func imageBlockWaitsForFinalRowHeightBeforeShowingPortrait() {

@@ -34,7 +34,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
             CollectionFolderCloudSync.shared.start()
         }
         ImageDiskCacheMaintenance.shared.start()
+        AvatarCacheMigration.migrateIfNeeded()
         return true
+    }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        HiddenWebViewPageActionScheduler.notificationRead.releaseIfIdle()
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
@@ -48,6 +53,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterD
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         if #available(iOS 17, *) { completionHandler(.noData); return }
+        guard CollectionFolderCloudSync.shared.enabled, CollectionFolderCloudSync.shared.isCloudSupported else {
+            completionHandler(.noData)
+            return
+        }
         if CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID == LegacyCollectionFolderCloudDriver.subscriptionID {
             CollectionFolderCloudSync.shared.processLegacyPush(completionHandler)
         } else {

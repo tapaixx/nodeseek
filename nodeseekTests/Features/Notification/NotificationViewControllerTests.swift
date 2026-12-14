@@ -5,6 +5,7 @@
 //  Created by Codex on 2026/6/8.
 //
 
+import TabStripKit
 import Testing
 import UIKit
 @testable import nodeseek
@@ -23,6 +24,63 @@ struct NotificationViewControllerTests {
         #expect(control.selectedSegmentIndex == tab.rawValue)
         try await waitUntilAsync { await client.loadedTabs().isEmpty == false }
         #expect(await client.loadedTabs() == [tab])
+    }
+
+    @Test func rapidSegmentTapsImmediatelyShowTheSelectedList() throws {
+        let screen = try makeNotificationScreen(client: StubNotificationViewClient(unreadCount: .zero))
+        defer { screen.window.isHidden = true }
+
+        for tab in [NodeSeekNotificationTab.reply, .message, .atMe, .message, .reply] {
+            screen.select(tab)
+            #expect(!screen.pager.isTransitioning)
+            #expect(screen.pager.visibleID == tab)
+            #expect(screen.control.selectedSegmentIndex == tab.rawValue)
+        }
+    }
+
+    @Test func previewDoesNotLoadOrOpenRowsUntilPagingCommits() async throws {
+        let client = StubNotificationViewClient(
+            unreadCount: .zero,
+            atMeRecords: [makeNotificationRecord(id: 1, viewed: 0)],
+            replyRecords: [makeNotificationRecord(id: 2, viewed: 0)]
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 }
+
+        let pager = screen.systemPager
+        let source = try #require(pager.dataSource)
+        let delegate = try #require(pager.delegate)
+        let firstPage = try #require(pager.viewControllers?.first)
+        let firstTable = screen.table
+        let replyPage = try #require(source.pageViewController(pager, viewControllerAfter: firstPage))
+        let messagePage = try #require(source.pageViewController(pager, viewControllerAfter: replyPage))
+        #expect(source.pageViewController(pager, viewControllerBefore: firstPage) == nil)
+        #expect(source.pageViewController(pager, viewControllerAfter: messagePage) == nil)
+        replyPage.loadViewIfNeeded()
+
+        delegate.pageViewController?(pager, willTransitionTo: [replyPage])
+        screen.select(.message)
+        screen.controller.tableView(firstTable, didSelectRowAt: IndexPath(row: 0, section: 0))
+        #expect(screen.control.selectedSegmentIndex == NodeSeekNotificationTab.atMe.rawValue)
+        #expect(screen.controller.navigationController?.topViewController === screen.controller)
+        delegate.pageViewController?(pager, didFinishAnimating: true, previousViewControllers: [firstPage], transitionCompleted: false)
+        try await waitUntil { !screen.pager.isTransitioning }
+        #expect(screen.pager.visibleID == .atMe)
+        #expect(screen.control.selectedSegmentIndex == NodeSeekNotificationTab.atMe.rawValue)
+        #expect(await client.loadedTabs() == [.atMe])
+        #expect(await client.markViewedCalls().isEmpty)
+
+        delegate.pageViewController?(pager, willTransitionTo: [replyPage])
+        screen.select(.message)
+        pager.setViewControllers([replyPage], direction: .forward, animated: false)
+        delegate.pageViewController?(pager, didFinishAnimating: true, previousViewControllers: [firstPage], transitionCompleted: true)
+        try await waitUntil { !screen.pager.isTransitioning }
+        #expect(screen.pager.visibleID == .reply)
+        #expect(screen.control.selectedSegmentIndex == NodeSeekNotificationTab.reply.rawValue)
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 }
+        #expect(screen.table !== firstTable)
+        #expect(await client.loadedTabs() == [.atMe, .reply])
     }
 
     @Test(arguments: NodeSeekNotificationTab.allCases)
@@ -48,8 +106,11 @@ struct NotificationViewControllerTests {
         }
         try await waitUntil { screen.table.numberOfRows(inSection: 0) == 80 }
         screen.window.layoutIfNeeded()
-        screen.table.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
+        let previousTable = screen.table
+        previousTable.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
         try await Task.sleep(nanoseconds: 100_000_000)
+        let previousOffset = previousTable.contentOffset.y
+        #expect(previousOffset > 0)
 
         screen.select(tab)
 
@@ -67,6 +128,13 @@ struct NotificationViewControllerTests {
         }
         try await waitUntil { screen.table.backgroundView is UILabel }
         #expect(screen.table.numberOfRows(inSection: 0) == 0)
+        #expect(screen.table !== previousTable)
+
+        screen.select(tab == .atMe ? .reply : .atMe)
+        screen.window.layoutIfNeeded()
+        #expect(screen.table === previousTable)
+        #expect(screen.table.numberOfRows(inSection: 0) == 80)
+        #expect(abs(screen.table.contentOffset.y - previousOffset) < 1)
     }
 
     @Test(arguments: NodeSeekNotificationTab.allCases)
@@ -111,6 +179,37 @@ struct NotificationViewControllerTests {
         #expect(screen.control.titleForSegment(at: 0) == "@我")
         #expect(screen.control.titleForSegment(at: 1) == (replyFails ? "回复主题 1" : "回复主题"))
         #expect(screen.control.titleForSegment(at: 2) == "私信")
+    }
+
+    @Test func switchingAccountDuringUnreadQueryStopsBulkRead() async throws {
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(unreadCount: .zero, unreadLoads: counts)
+        let store = makeCurrentAccountStore()
+        let screen = try makeNotificationScreen(client: client, accountStore: store)
+        defer { screen.window.isHidden = true }
+        await counts.complete(id: try await nextLoadID(in: counts), returning: .zero)
+
+        try screen.tapMarkAll()
+        let preCheck = try await nextLoadID(in: counts)
+        _ = await store.rotateSessionID()
+        await counts.complete(id: preCheck, returning: .zero)
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+        #expect(await client.markAllTabs().isEmpty)
+        await counts.finishAll(returning: .zero)
+    }
+
+    @Test func expiredUnreadCheckStopsMarkAllBeforeAnySubmission() async throws {
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(unreadCount: .zero, unreadLoads: counts)
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        await counts.complete(id: try await nextLoadID(in: counts), returning: .zero)
+        try screen.tapMarkAll()
+        await counts.fail(id: try await nextLoadID(in: counts), error: NodeSeekNotificationClientError.sessionExpired)
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+        #expect(await client.markAllTabs().isEmpty)
+        await counts.finishAll(returning: .zero)
+        #expect(screen.controller.view.notificationTestView(identifier: "notification-login-view")?.isHidden == false)
     }
 
     @Test func markAllSubmitsOnlyCategoriesWithServerUnread() async throws {
@@ -250,6 +349,68 @@ struct NotificationViewControllerTests {
         #expect(screen.table.numberOfRows(inSection: 0) == 0)
     }
 
+    @Test(arguments: [true, false])
+    func loggedOutActionsPromptForLoginWithoutSubmitting(bulk: Bool) async throws {
+        let client = StubNotificationViewClient(
+            unreadCount: .zero, atMeRecords: [makeNotificationRecord(id: 1, viewed: 0)]
+        )
+        let screen = try makeNotificationScreen(client: client, isLoggedIn: false)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 }
+        if bulk {
+            try screen.tapMarkAll()
+        } else {
+            let cell = screen.controller.tableView(screen.table, cellForRowAt: IndexPath(row: 0, section: 0))
+            let button = try #require(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button"))
+            button.sendActions(for: .touchUpInside)
+        }
+        let login = try #require(screen.controller.view.notificationTestView(identifier: "notification-login-view"))
+        try await waitUntil { !login.isHidden }
+        #expect(await client.markAllTabs().isEmpty)
+        #expect(await client.markViewedCallCount() == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func expiredListOverridesCachedLoginAndBlocksMarkAll(duringPrecheck: Bool) async throws {
+        let loads = NotificationLoadQueue<[NodeSeekNotificationRecord]>()
+        let counts = NotificationLoadQueue<NodeSeekNotificationUnreadCount>()
+        let client = StubNotificationViewClient(unreadCount: .zero, unreadLoads: duringPrecheck ? counts : nil, atMeLoads: loads)
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        if duringPrecheck {
+            await counts.complete(id: try await nextLoadID(in: counts), returning: .zero)
+            try screen.tapMarkAll()
+            try await waitUntilAsync { await counts.pendingIDs().isEmpty == false }
+        }
+        await loads.fail(id: try await nextLoadID(in: loads), error: NodeSeekNotificationClientError.sessionExpired)
+        let login = try #require(screen.controller.view.notificationTestView(identifier: "notification-login-view"))
+        let error = try #require(screen.controller.view.notificationTestView(identifier: "notification-error-view"))
+        try await waitUntil { !login.isHidden || !error.isHidden }
+        #expect(!login.isHidden)
+        #expect(login.subviews.contains { ($0 as? UILabel)?.text == NSLocalizedString("登录状态已失效，请重新登录。", comment: "") })
+        if duringPrecheck {
+            await counts.complete(id: try await nextLoadID(in: counts), returning: .zero)
+        } else {
+            try screen.tapMarkAll()
+        }
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+        #expect(await client.markAllTabs().isEmpty)
+        await counts.finishAll(returning: .zero)
+    }
+
+    @Test func expiredFirstSubmissionSkipsRemainingCategories() async throws {
+        let client = StubNotificationViewClient(
+            unreadCount: .zero, failingBulkTab: .atMe, bulkError: NodeSeekNotificationClientError.sessionExpired
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.backgroundView is UILabel }
+        try screen.tapMarkAll()
+        try await waitUntil { screen.markAllButton?.isEnabled == true }
+        #expect(await client.markAllTabs() == [.atMe])
+        #expect(screen.controller.view.notificationTestView(identifier: "notification-login-view")?.isHidden == false)
+    }
+
     @Test func failedLoadWhileLoggedOutShowsLoginPrompt() async throws {
         let loads = NotificationLoadQueue<[NodeSeekNotificationRecord]>()
         let client = StubNotificationViewClient(unreadCount: .zero, atMeLoads: loads)
@@ -270,7 +431,7 @@ struct NotificationViewControllerTests {
             atMeRecords: [makeNotificationRecord(id: 3056861, viewed: 0)],
             markViewedError: URLError(.badServerResponse)
         )
-        let viewController = NotificationViewController(client: client, currentAccountStore: makeCurrentAccountStore())
+        let viewController = NotificationViewController(client: client, currentAccountStore: makeCurrentAccountStore(), isLoggedIn: { true })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let navigationController = UINavigationController(rootViewController: viewController)
         window.rootViewController = navigationController
@@ -347,6 +508,26 @@ struct NotificationViewControllerTests {
         try await waitUntil { screen.control.titleForSegment(at: 0) == "@我 1" }
     }
 
+    @Test func interruptedPageShowsReasonWhenTappingMarkRead() async throws {
+        let client = StubNotificationViewClient(
+            unreadCount: NodeSeekNotificationUnreadCount(message: 0, atMe: 1, reply: 0, all: 1),
+            atMeRecords: [makeNotificationRecord(id: 7, viewed: 0)],
+            markViewedError: URLError(.cancelled)
+        )
+        let screen = try makeNotificationScreen(client: client)
+        defer { screen.window.isHidden = true }
+        try await waitUntil { screen.table.numberOfRows(inSection: 0) == 1 }
+        let cell = screen.controller.tableView(screen.table, cellForRowAt: IndexPath(row: 0, section: 0))
+        let button = try #require(cell.firstButton(accessibilityIdentifier: "notification-mark-read-button"))
+        button.sendActions(for: .touchUpInside)
+
+        try await waitUntil {
+            let toast = screen.window.subviews.first { $0.accessibilityIdentifier == BottomToast.accessibilityIdentifier }
+            return toast?.subviews.compactMap { ($0 as? UILabel)?.text }.first?
+                .contains(NSLocalizedString("通知页加载中断，自动重试后仍未能标记已读。请稍后再试。", comment: "")) == true
+        }
+    }
+
     @Test func cancelledRequestDoesNotStopRemainingCategories() async throws {
         let unread = NodeSeekNotificationUnreadCount(message: 1, atMe: 1, reply: 1, all: 3)
         let client = StubNotificationViewClient(
@@ -362,7 +543,8 @@ struct NotificationViewControllerTests {
         let toast = try #require(screen.window.subviews.first { $0.accessibilityIdentifier == BottomToast.accessibilityIdentifier })
         let labels = toast.subviews.compactMap { ($0 as? UILabel)?.text }
         let text = try #require(labels.first)
-        #expect(text.contains("cancelled · NSURLErrorDomain -999"))
+        #expect(text.contains(NSLocalizedString("通知页加载中断，自动重试后仍未能标记已读。请稍后再试。", comment: "")))
+        #expect(text.contains("GET /notification · NSURLErrorDomain -999"))
         #expect(text.contains("[#"))
     }
 
@@ -608,8 +790,11 @@ private func nextLoadID<Value: Sendable>(
 private struct NotificationScreen {
     let window: UIWindow
     let controller: NotificationViewController
-    let table: UITableView
+    let pager: TabPager<NodeSeekNotificationTab>
+    let systemPager: UIPageViewController
     let control: UISegmentedControl
+
+    var table: UITableView { systemPager.viewControllers!.first!.view as! UITableView }
 
     var markAllButton: UIBarButtonItem? { controller.navigationItem.rightBarButtonItems?.first }
 
@@ -637,13 +822,14 @@ private struct NotificationScreen {
 @MainActor
 private func makeNotificationScreen(
     client: NodeSeekNotificationClientProtocol,
+    accountStore: CurrentAccountStore? = nil,
     initialTab: NodeSeekNotificationTab = .atMe,
     isLoggedIn: Bool = true
 ) throws -> NotificationScreen {
     let controller = NotificationViewController(
         initialTab: initialTab,
         client: client,
-        currentAccountStore: makeCurrentAccountStore(),
+        currentAccountStore: accountStore ?? makeCurrentAccountStore(),
         isLoggedIn: { isLoggedIn }
     )
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
@@ -651,9 +837,10 @@ private func makeNotificationScreen(
     window.makeKeyAndVisible()
     controller.loadViewIfNeeded()
     window.layoutIfNeeded()
-    let table = try #require(controller.view.firstSubview(of: UITableView.self))
+    let pager = try #require(controller.children.compactMap { $0 as? TabPager<NodeSeekNotificationTab> }.first)
+    let systemPager = try #require(pager.children.compactMap { $0 as? UIPageViewController }.first)
     let control = try #require(controller.view.firstSubview(of: UISegmentedControl.self))
-    return NotificationScreen(window: window, controller: controller, table: table, control: control)
+    return NotificationScreen(window: window, controller: controller, pager: pager, systemPager: systemPager, control: control)
 }
 
 private func makeMessageRecord() -> NodeSeekMessageConversationRecord {

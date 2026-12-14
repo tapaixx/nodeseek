@@ -75,27 +75,33 @@ enum HiddenWebViewPostActionPageScheduler {
     }
 }
 
-enum HiddenWebViewPageActionScheduler {
+@MainActor
+final class HiddenWebViewPageActionScheduler {
     enum Purpose {
         case general
         case messageSending
     }
 
-    private static let requestLock = HiddenWebViewRequestLock()
-    private static let channel = HiddenWebViewChannel.isolated(UUID())
-    private static let messageSendLock = HiddenWebViewRequestLock()
-    private static let messageSendChannel = HiddenWebViewChannel.isolated(UUID())
+    static let shared = HiddenWebViewPageActionScheduler()
+    static let notificationRead = HiddenWebViewPageActionScheduler()
+    static let messageSending = HiddenWebViewPageActionScheduler()
 
-    @MainActor
-    static func invalidatePreparedPage() {
+    fileprivate let requestLock = HiddenWebViewRequestLock()
+    fileprivate private(set) var channel = HiddenWebViewChannel.isolated(UUID())
+    fileprivate var pendingCount = 0
+
+    private init() {}
+
+    func releaseIfIdle() {
+        guard pendingCount == 0 else { return }
         HiddenWebViewLoader.releaseLoader(for: channel)
-        HiddenWebViewLoader.releaseLoader(for: messageSendChannel)
     }
 
-    fileprivate static func lockAndChannel(for purpose: Purpose) -> (HiddenWebViewRequestLock, HiddenWebViewChannel) {
-        switch purpose {
-        case .general: return (requestLock, channel)
-        case .messageSending: return (messageSendLock, messageSendChannel)
+    static func invalidatePreparedPage() {
+        for scheduler in [shared, notificationRead, messageSending] {
+            HiddenWebViewLoader.releaseLoader(for: scheduler.channel)
+            // 让切号前已排队的操作也失效，避免使用新账号提交。
+            scheduler.channel = .isolated(UUID())
         }
     }
 }
@@ -329,22 +335,27 @@ struct HiddenWebViewPostDislikeClient {
     }
 }
 
+@MainActor
 func withHiddenWebViewPageActionLoader<T>(
+    scheduler: HiddenWebViewPageActionScheduler? = nil,
     logMessage: String,
     purpose: HiddenWebViewPageActionScheduler.Purpose = .general,
     operation: @MainActor (HiddenWebViewLoader) async throws -> T
 ) async throws -> T {
     let startedAt = Date()
-    let (requestLock, channel) = HiddenWebViewPageActionScheduler.lockAndChannel(for: purpose)
+    let scheduler = scheduler ?? (purpose == .messageSending ? .messageSending : .shared)
+    let requestLock = scheduler.requestLock
+    let channel = scheduler.channel
+    scheduler.pendingCount += 1
+    defer { scheduler.pendingCount -= 1 }
     AppLog.info(.webView, "隐藏 WebView 页面动作请求锁等待开始")
     try await requestLock.acquire()
     AppLog.info(.webView, "隐藏 WebView 页面动作请求锁获取成功: waitMs=\(AppLog.elapsedMilliseconds(since: startedAt))")
     do {
         try Task.checkCancellation()
+        guard channel == scheduler.channel else { throw CancellationError() }
         AppLog.info(.webView, logMessage)
-        let loader = await MainActor.run {
-            HiddenWebViewLoader.loader(for: channel)
-        }
+        let loader = HiddenWebViewLoader.loader(for: channel)
         let result = try await operation(loader)
         await requestLock.release()
         AppLog.info(.webView, "隐藏 WebView 页面动作请求锁已释放: totalMs=\(AppLog.elapsedMilliseconds(since: startedAt))")

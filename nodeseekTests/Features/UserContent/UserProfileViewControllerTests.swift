@@ -5,6 +5,52 @@ import XCTest
 
 @MainActor
 final class UserProfileViewControllerTests: XCTestCase {
+    func testReadmeTabShowsNativeTableAfterAppearanceChanges() async throws {
+        let markdown = """
+        :::: tabs
+        ::: tab-item 概览
+        简介
+        :::
+        ::: tab-item 基本信息
+        | 地区 | 入口 |
+        | --- | --- |
+        | 台湾 | 日本 |
+        :::
+        ::::
+        """
+        let settings = AppTextSizeSettings.shared
+        let original = settings.pointOffset
+        settings.reset()
+        defer { settings.setPointOffset(original) }
+        let readme = UserProfileReadmeView(markdown: markdown)
+        let controller = UIViewController()
+        controller.view = readme
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.overrideUserInterfaceStyle = .light
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        func waitForView<T: UIView>(_ type: T.Type, matching: (T) -> Bool) async throws -> T {
+            for _ in 0..<100 {
+                window.layoutIfNeeded()
+                if let match = descendants(readme).compactMap({ $0 as? T }).first(where: matching) { return match }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return try XCTUnwrap(descendants(readme).compactMap { $0 as? T }.first(where: matching))
+        }
+        let tab = try await waitForView(UIButton.self) { $0.accessibilityLabel == "基本信息" }
+        tab.sendActions(for: .touchUpInside)
+        let first = try await waitForView(DetailTableScrollView.self) { _ in true }
+        window.overrideUserInterfaceStyle = .dark
+        settings.setPointOffset(AppTextSizeSettings.maximumPointOffset)
+        let rebuilt = try await waitForView(DetailTableScrollView.self) { $0 !== first }
+        XCTAssertGreaterThan(rebuilt.bounds.width, 0)
+        XCTAssertEqual(readme.body.appearance?.pointSize, AppTypography.commentBodyFont().pointSize)
+        XCTAssertEqual(readme.body.appearance?.dark, true)
+    }
+
     func testOwnProfileCanOpenFirstSelfConversation() async throws {
         MockProfileURLProtocol.responseData = Data("""
         {"success":true,"detail":{"member_id":9,"member_name":"林舟","rank":6,"coin":0,"stardust":0,
@@ -58,6 +104,10 @@ final class UserProfileViewControllerTests: XCTestCase {
     }
 
     func testGroupedCommentsPreview() async throws {
+        let settings = AppTextSizeSettings.shared
+        let originalOffset = settings.pointOffset
+        defer { settings.setPointOffset(originalOffset) }
+        settings.reset()
         let rows: [[String: Any]] = [
             ["post_id": 1, "title": "给 NS Connect 加了个查看探针的功能", "rank": 0, "floor_id": 30, "text": "@sequoia 谢谢反馈，新版本已经支持了。"],
             ["post_id": 1, "title": "给 NS Connect 加了个查看探针的功能", "rank": 0, "floor_id": 28, "text": "@Olqynnarion 可以点击右下角页码，直接跳到想看的那一页。"],
@@ -113,11 +163,17 @@ final class UserProfileViewControllerTests: XCTestCase {
         XCTAssertEqual(table.numberOfRows(inSection: 0), 4)
         XCTAssertTrue(MockProfileURLProtocol.requestedPages.contains("2"))
 
-        navigation.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraLarge), forChild: controller)
+        let titleText = try XCTUnwrap(rows.first?["title"] as? String)
+        func firstPostTitle(in cell: UITableViewCell) throws -> UILabel {
+            try XCTUnwrap(descendants(cell).compactMap { $0 as? UILabel }.first { $0.text == titleText })
+        }
+        let standardCell = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
+        let standardSize = try firstPostTitle(in: standardCell).font.pointSize
+        settings.setPointOffset(AppTextSizeSettings.maximumPointOffset)
         window.layoutIfNeeded()
         let first = try XCTUnwrap(table.cellForRow(at: IndexPath(row: 0, section: 0)))
-        let titleText = try XCTUnwrap(rows.first?["title"] as? String)
-        let title = try XCTUnwrap(descendants(first).compactMap { $0 as? UILabel }.first { $0.text == titleText })
+        let title = try firstPostTitle(in: first)
+        XCTAssertEqual(title.font.pointSize, standardSize + AppTextSizeSettings.maximumPointOffset)
         let reply = try XCTUnwrap(descendants(first).compactMap { $0 as? UIButton }.first { $0.accessibilityValue != nil })
         let needed = title.sizeThatFits(CGSize(width: title.bounds.width, height: .greatestFiniteMagnitude)).height
         XCTAssertGreaterThanOrEqual(title.bounds.height + 1, needed)

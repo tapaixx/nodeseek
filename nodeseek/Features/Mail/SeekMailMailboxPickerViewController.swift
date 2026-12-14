@@ -99,7 +99,7 @@ final class SeekMailMailboxPickerViewController: UIViewController, UITableViewDa
         }
         if let background = table.backgroundView { keyboardDismissCoordinator?.unregister(background) }
         table.backgroundView = groups.isEmpty
-            ? SeekMailStateView(message: SeekMailL10n.text("没有找到匹配的邮箱"), actionTitle: nil, action: nil) : nil
+            ? EmptyStateView(message: SeekMailL10n.text("没有找到匹配的邮箱")) : nil
         if let background = table.backgroundView { keyboardDismissCoordinator?.register(background) }
         table.reloadData()
     }

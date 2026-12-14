@@ -21,13 +21,15 @@ final class UserProfileViewController: UIViewController {
     private let uid: Int
     private let client: NodeSeekUserContentClient
     private let currentAccountStore: CurrentAccountStore
+    private let avatarLoader: AvatarImageLoader
 
     private let scrollView = UIScrollView()
+    private weak var readmeView: UserProfileReadmeView?
     private let contentStack = UIStackView()
     private let refreshControl = UIRefreshControl()
     private let skeletonView = UserProfileSkeletonView()
     private let errorView = UserContentErrorView(accessibilityIdentifier: "user-profile-error-view")
-    private let avatarControl = UserProfileAvatarControl()
+    private let avatarControl: UserProfileAvatarControl
     private var photoBrowserPresenter: DetailPhotoBrowserPresenter?
     private let progressSection = UIStackView()
     private let progressCard = UserProfileProgressCardView()
@@ -50,11 +52,15 @@ final class UserProfileViewController: UIViewController {
     init(
         uid: Int,
         client: NodeSeekUserContentClient? = nil,
-        currentAccountStore: CurrentAccountStore = .shared
+        currentAccountStore: CurrentAccountStore = .shared,
+        avatarLoader: AvatarImageLoader? = nil
     ) {
+        let resolvedAvatarLoader = avatarLoader ?? .shared
         self.uid = uid
         self.client = client ?? NodeSeekUserContentClient()
         self.currentAccountStore = currentAccountStore
+        self.avatarLoader = resolvedAvatarLoader
+        self.avatarControl = UserProfileAvatarControl(loader: resolvedAvatarLoader)
         super.init(nibName: nil, bundle: nil)
         navigationItem.largeTitleDisplayMode = .never
     }
@@ -90,6 +96,7 @@ final class UserProfileViewController: UIViewController {
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.alwaysBounceVertical = true
+        scrollView.delegate = self
         scrollView.refreshControl = refreshControl
         refreshControl.addTarget(self, action: #selector(refreshTriggered), for: .valueChanged)
 
@@ -263,11 +270,15 @@ final class UserProfileViewController: UIViewController {
         contentStack.addArrangedSubview(inset(makeContentCard(profile)))
 
         // 没写自述的用户接口返回 null，整块不显示
-        let readme = profile.readme.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !readme.isEmpty {
+        if !profile.readme.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             contentStack.addArrangedSubview(makeSectionHeader("自述"))
-            let readmeView = UserProfileReadmeView(markdown: readme)
-            readmeView.onOpenURL = { [weak self] url in
+            let readmeView = UserProfileReadmeView(markdown: profile.readme)
+            self.readmeView = readmeView
+            readmeView.body.viewport = scrollView
+            readmeView.body.onPhotos = { [weak self] urls, index in
+                self?.showPhotos(urls, index: index)
+            }
+            readmeView.body.onLink = { [weak self] url in
                 self?.openLink(url)
             }
             contentStack.addArrangedSubview(inset(makeCard(containing: readmeView)))
@@ -276,11 +287,7 @@ final class UserProfileViewController: UIViewController {
 
     private func makeHeader(_ profile: UserProfileRecord) -> UIView {
         avatarControl.detailPhotoThumbnailURL = profile.avatarURL
-        AvatarImageLoader.shared.loadAvatar(
-            into: avatarControl.imageView,
-            postID: "profile-\(profile.uid)",
-            avatarURL: profile.avatarURL
-        )
+        avatarControl.imageView.loadRefreshingFromOrigin(url: profile.avatarURL)
 
         let nameLabel = UILabel()
         nameLabel.text = profile.name
@@ -348,9 +355,25 @@ final class UserProfileViewController: UIViewController {
     @objc private func avatarTapped() {
         guard let url = avatarControl.detailPhotoThumbnailURL else { return }
         DetailPhotoTransitionAnchor.record(imageView: avatarControl.imageView, url: url)
-        let presenter = DetailPhotoBrowserPresenter(imageURLs: [url])
+        showAvatarPhoto(url)
+    }
+
+    private func showAvatarPhoto(_ url: URL) {
+        let loader = avatarLoader
+        let presenter = DetailPhotoBrowserPresenter(
+            imageURLs: [url],
+            loadRemotePhoto: { targetURL in
+                await AvatarOriginalPhotoLoader.photo(for: targetURL, loader: loader)
+            }
+        )
         photoBrowserPresenter = presenter
         presenter.present(from: self, initialIndex: 0)
+    }
+
+    private func showPhotos(_ urls: [URL], index: Int) {
+        let presenter = DetailPhotoBrowserPresenter(imageURLs: urls)
+        photoBrowserPresenter = presenter
+        presenter.present(from: self, initialIndex: index)
     }
 
     // MARK: - 关注
@@ -585,6 +608,10 @@ final class UserProfileViewController: UIViewController {
             return
         }
         let absoluteURL = url.scheme == nil ? URL(string: url.absoluteString, relativeTo: NodeSeekSite.baseURL)?.absoluteURL ?? url : url
+        if case let .peer(peerID) = DirectMessageLinkTarget(url: absoluteURL) {
+            DirectMessageRouter.open(peerID: peerID, name: peerID == uid ? profile?.name : nil, from: self)
+            return
+        }
         if let uid = UserProfileRouter.nativeUID(for: absoluteURL) {
             navigationController?.pushViewController(UserProfileViewController(uid: uid), animated: true)
             return
@@ -599,14 +626,6 @@ final class UserProfileViewController: UIViewController {
 
     private func openMessage() {
         DirectMessageRouter.open(peerID: uid, name: profile?.name, from: self)
-    }
-
-    private func openWeb(path: String, query: [URLQueryItem]) {
-        var components = URLComponents(url: NodeSeekSite.baseURL, resolvingAgainstBaseURL: false)
-        components?.path = path
-        components?.queryItems = query
-        guard let url = components?.url else { return }
-        navigationController?.pushViewController(NodeSeekWebViewController(url: url), animated: true)
     }
 
     private func openWebProfile() {
@@ -693,12 +712,13 @@ extension UserProfileViewController: UIContextMenuInteractionDelegate {
 
 /// 个人页头像。点按打开大图，并作为缩放预览的起点。
 private final class UserProfileAvatarControl: UIControl, DetailPhotoThumbnailSource {
-    let imageView = UIImageView()
+    let imageView: NodeSeekAvatarView
     var detailPhotoThumbnailURL: URL?
     var detailPhotoThumbnailView: UIImageView { imageView }
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(loader: AvatarImageLoader? = nil) {
+        self.imageView = NodeSeekAvatarView(loader: loader)
+        super.init(frame: .zero)
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         imageView.layer.cornerRadius = 16
@@ -1128,5 +1148,11 @@ private final class UserProfileProgressBar: UIView {
         super.layoutSubviews()
         let clamped = min(1, max(0, fraction))
         fillView.frame = CGRect(x: 0, y: 0, width: bounds.width * clamped, height: bounds.height)
+    }
+}
+
+extension UserProfileViewController: UIScrollViewDelegate {
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        readmeView?.body.refreshPlayback()
     }
 }
