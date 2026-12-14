@@ -302,6 +302,23 @@ struct DirectMessageTests {
         #expect(DirectMessageTimestamp.formatted(yesterday, now: now, locale: locale, calendar: calendar).contains("21:05:39"))
         #expect(DirectMessageTimestamp.formatted(sameYear, now: now, locale: locale, calendar: calendar).contains("11:22:33"))
         #expect(DirectMessageTimestamp.formatted(lastYear, now: now, locale: locale, calendar: calendar).contains("16:44:55"))
+        #expect(DirectMessageTimestamp.timeWithSeconds(today, locale: locale, calendar: calendar).contains("09:08:07"))
+        #expect(!DirectMessageTimestamp.dateHeader(today, now: now, locale: locale, calendar: calendar).isEmpty)
+        #expect(!DirectMessageTimestamp.dateHeader(yesterday, now: now, locale: locale, calendar: calendar).isEmpty)
+
+        // 连续分组隐藏日期头时，气泡正下方仍始终显示精确到秒时间。
+        let cell = DirectMessageCell(style: .default, reuseIdentifier: nil)
+        let message = DirectMessage(id: 9, senderID: 2, receiverID: 1, content: "测试", createdAt: today, viewed: 0, isMarkdown: 0)
+        let appearance = DirectMessageCell.appearance(listWidth: 390, traits: cell.traitCollection)
+        let blocks = DetailFloorRenderer().layoutMessage(message.content, markdown: false, appearance: appearance)
+        cell.configure(message, fromCurrentUser: false, showDate: false, isContinuation: true, showAvatar: false,
+                       senderName: "林舟", appearance: appearance, blocks: blocks, textOffset: 0,
+                       openURL: { _ in }, openImage: { _ in }, openSender: {})
+        let dateHeader = try #require(cell.contentView.firstView(identifier: "direct-message-date-header") as? UILabel)
+        let bubbleTime = try #require(cell.contentView.firstView(identifier: "direct-message-timestamp") as? UILabel)
+        #expect(dateHeader.isHidden)
+        #expect(!bubbleTime.isHidden)
+        #expect((bubbleTime.text ?? "").components(separatedBy: ":").count == 3)
     }
 
     private func makeClient() async throws -> (DirectMessageClient, CurrentAccountStore, DirectMessageIdentity) {

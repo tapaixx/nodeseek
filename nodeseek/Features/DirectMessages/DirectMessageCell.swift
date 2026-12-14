@@ -26,7 +26,8 @@ final class DirectMessageCell: UITableViewCell {
 
     private let bubble = DirectMessageBubbleView()
     private let body = DetailBlockStack()
-    private let dateLabel = UILabel()
+    private let dateLabel = DirectMessageDatePillLabel()
+    private let messageTimeLabel = UILabel()
     private let avatar = DirectMessageHitButton(type: .custom)
     private let avatarImage = UIImageView()
     private let sendingSpinner = UIActivityIndicatorView(style: .medium)
@@ -43,12 +44,16 @@ final class DirectMessageCell: UITableViewCell {
     private lazy var incoming = [
         avatar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
         bubble.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 8),
-        bubble.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20)
+        bubble.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -20),
+        messageTimeLabel.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 2),
+        messageTimeLabel.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -16)
     ]
     private lazy var outgoing = [
         avatar.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
         bubble.trailingAnchor.constraint(equalTo: avatar.leadingAnchor, constant: -8),
-        bubble.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 36)
+        bubble.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 36),
+        messageTimeLabel.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -2),
+        messageTimeLabel.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 16)
     ]
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -59,11 +64,17 @@ final class DirectMessageCell: UITableViewCell {
 
         dateLabel.textColor = .secondaryLabel
         dateLabel.textAlignment = .center
-        dateLabel.numberOfLines = 0
-        dateLabel.accessibilityIdentifier = "direct-message-timestamp"
+        dateLabel.numberOfLines = 1
+        dateLabel.accessibilityIdentifier = "direct-message-date-header"
         let dateStack = UIStackView(arrangedSubviews: [dateLabel])
         dateStack.axis = .vertical
+        dateStack.alignment = .center
         dateStack.translatesAutoresizingMaskIntoConstraints = false
+
+        messageTimeLabel.textColor = .tertiaryLabel
+        messageTimeLabel.numberOfLines = 1
+        messageTimeLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageTimeLabel.accessibilityIdentifier = "direct-message-timestamp"
 
         bubble.translatesAutoresizingMaskIntoConstraints = false
         body.axis = .vertical
@@ -87,6 +98,7 @@ final class DirectMessageCell: UITableViewCell {
 
         contentView.addSubview(dateStack)
         contentView.addSubview(bubble)
+        contentView.addSubview(messageTimeLabel)
         contentView.addSubview(avatar)
 
         sendingSpinner.translatesAutoresizingMaskIntoConstraints = false
@@ -127,7 +139,8 @@ final class DirectMessageCell: UITableViewCell {
             dateStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             dateTop,
             messageSpacing,
-            bubble.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1),
+            messageTimeLabel.topAnchor.constraint(equalTo: bubble.bottomAnchor, constant: 3),
+            messageTimeLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -3),
             bubble.widthAnchor.constraint(greaterThanOrEqualToConstant: 40),
             body.leadingAnchor.constraint(greaterThanOrEqualTo: bubble.leadingAnchor, constant: 13),
             body.trailingAnchor.constraint(lessThanOrEqualTo: bubble.trailingAnchor, constant: -13),
@@ -202,8 +215,8 @@ final class DirectMessageCell: UITableViewCell {
     ) {
         NSLayoutConstraint.deactivate(fromCurrentUser ? incoming : outgoing)
         NSLayoutConstraint.activate(fromCurrentUser ? outgoing : incoming)
-        dateTop.constant = showDate ? (isContinuation ? 6 : 12) : 0
-        messageSpacing.constant = showDate ? 5 : (isContinuation ? 3 : 12)
+        dateTop.constant = showDate ? 12 : 0
+        messageSpacing.constant = showDate ? 10 : (isContinuation ? 3 : 10)
 
         retrySync = onRetrySync
         switch (fromCurrentUser, sendingStatus) {
@@ -225,9 +238,12 @@ final class DirectMessageCell: UITableViewCell {
             continuesAbove: isContinuation,
             continuesBelow: continuesBelow
         )
-        dateLabel.font = AppTypography.monospacedDigitFont(basePointSize: 11, weight: .medium)
+        dateLabel.font = AppTypography.font(basePointSize: 11, weight: .medium)
         dateLabel.isHidden = !showDate
-        dateLabel.text = showDate ? DirectMessageTimestamp.formatted(message.createdAt) : nil
+        dateLabel.text = showDate ? DirectMessageTimestamp.dateHeader(message.createdAt) : nil
+        messageTimeLabel.font = AppTypography.monospacedDigitFont(basePointSize: 10.5, weight: .regular)
+        messageTimeLabel.textAlignment = fromCurrentUser ? .right : .left
+        messageTimeLabel.text = DirectMessageTimestamp.timeWithSeconds(message.createdAt)
         configureAvatar(for: message.senderID, name: senderName, showsAvatar: showAvatar, open: openSender)
 
         body.removeAllBlocks()
@@ -423,6 +439,31 @@ private final class DirectMessageBubbleView: UIView {
     }
 }
 
+/// 私聊日期分割胶囊标签（适配浅色/深色模式）。
+private final class DirectMessageDatePillLabel: UILabel {
+    private let insets = UIEdgeInsets(top: 3, left: 10, bottom: 3, right: 10)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: insets))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        guard size.width > 0, size.height > 0 else { return .zero }
+        return CGSize(width: size.width + insets.left + insets.right, height: size.height + insets.top + insets.bottom)
+    }
+}
+
 /// 按系统区域自动本地化的聊天时间格式化（精确到秒），缓存格式化器避免滚动抖动。
 @MainActor
 enum DirectMessageTimestamp {
@@ -432,6 +473,49 @@ enum DirectMessageTimestamp {
     private static var weekdayFormatter = makeWeekdayFormatter(locale: .current)
     private static var yearMonthDayFormatter = makeYearMonthDayFormatter(locale: .current)
     private static var fullFormatter = makeFullFormatter(locale: .current)
+    private static var relativeDateOnlyFormatter = makeRelativeDateOnlyFormatter(locale: .current)
+    private static var weekdayOnlyFormatter = makeWeekdayOnlyFormatter(locale: .current)
+    private static var monthDayOnlyFormatter = makeMonthDayOnlyFormatter(locale: .current)
+    private static var fullDateOnlyFormatter = makeFullDateOnlyFormatter(locale: .current)
+
+    /// 每条气泡下方展示的精确到秒时间（例如 `14:05:09`）。
+    static func timeWithSeconds(
+        _ date: Date,
+        locale: Locale? = nil,
+        calendar: Calendar = .current
+    ) -> String {
+        if let locale {
+            return makeTimeFormatter(locale: locale, timeZone: calendar.timeZone).string(from: date)
+        }
+        ensureLocale()
+        return timeFormatter.string(from: date)
+    }
+
+    /// 跨天或长间隔分组顶部的日期胶囊头（例如 `今天`、`昨天`、`周三`、`12月10日`、`2025年12月10日`）。
+    static func dateHeader(
+        _ date: Date,
+        now: Date = .now,
+        locale: Locale? = nil,
+        calendar: Calendar = .current
+    ) -> String {
+        if let locale {
+            return formatDateHeader(
+                date, now: now, calendar: calendar,
+                relative: makeRelativeDateOnlyFormatter(locale: locale, timeZone: calendar.timeZone),
+                weekday: makeWeekdayOnlyFormatter(locale: locale, timeZone: calendar.timeZone),
+                monthDay: makeMonthDayOnlyFormatter(locale: locale, timeZone: calendar.timeZone),
+                fullDate: makeFullDateOnlyFormatter(locale: locale, timeZone: calendar.timeZone)
+            )
+        }
+        ensureLocale()
+        return formatDateHeader(
+            date, now: now, calendar: calendar,
+            relative: relativeDateOnlyFormatter,
+            weekday: weekdayOnlyFormatter,
+            monthDay: monthDayOnlyFormatter,
+            fullDate: fullDateOnlyFormatter
+        )
+    }
 
     static func formatted(
         _ date: Date,
@@ -454,6 +538,32 @@ enum DirectMessageTimestamp {
                       weekday: weekdayFormatter,
                       yearMonthDay: yearMonthDayFormatter,
                       full: fullFormatter)
+    }
+
+    private static func formatDateHeader(
+        _ date: Date,
+        now: Date,
+        calendar: Calendar,
+        relative: DateFormatter,
+        weekday: DateFormatter,
+        monthDay: DateFormatter,
+        fullDate: DateFormatter
+    ) -> String {
+        if calendar.isDate(date, inSameDayAs: now) {
+            return relative.string(from: date)
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return relative.string(from: date)
+        }
+        if let weekAgo = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: now)),
+           date >= weekAgo, date < now {
+            return weekday.string(from: date)
+        }
+        if calendar.isDate(date, equalTo: now, toGranularity: .year) {
+            return monthDay.string(from: date)
+        }
+        return fullDate.string(from: date)
     }
 
     private static func format(
@@ -492,6 +602,45 @@ enum DirectMessageTimestamp {
         weekdayFormatter = makeWeekdayFormatter(locale: .current)
         yearMonthDayFormatter = makeYearMonthDayFormatter(locale: .current)
         fullFormatter = makeFullFormatter(locale: .current)
+        relativeDateOnlyFormatter = makeRelativeDateOnlyFormatter(locale: .current)
+        weekdayOnlyFormatter = makeWeekdayOnlyFormatter(locale: .current)
+        monthDayOnlyFormatter = makeMonthDayOnlyFormatter(locale: .current)
+        fullDateOnlyFormatter = makeFullDateOnlyFormatter(locale: .current)
+    }
+
+    private static func makeRelativeDateOnlyFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        formatter.doesRelativeDateFormatting = true
+        return formatter
+    }
+
+    private static func makeWeekdayOnlyFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate("EEE")
+        return formatter
+    }
+
+    private static func makeMonthDayOnlyFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
+        return formatter
+    }
+
+    private static func makeFullDateOnlyFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = locale
+        formatter.timeZone = timeZone
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        return formatter
     }
 
     private static func makeTimeFormatter(locale: Locale, timeZone: TimeZone = .current) -> DateFormatter {

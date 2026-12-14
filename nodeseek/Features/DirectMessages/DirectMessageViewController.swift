@@ -1512,8 +1512,11 @@ extension DirectMessageViewController: UITableViewDataSource, UITableViewDelegat
         let messageOffset = indexPath.row - earlierRowCount
         if messageOffset == messages.count, let pending = pendingRowMessage,
            let cell = tableView.dequeueReusableCell(withIdentifier: "message", for: indexPath) as? DirectMessageCell {
-            let showDate = true
-            let isContinuation = false
+            let previous = messages.last
+            let showDate = previous == nil
+                || !Calendar.current.isDate(pending.createdAt, inSameDayAs: previous!.createdAt)
+                || pending.createdAt.timeIntervalSince(previous!.createdAt) > 10 * 60
+            let isContinuation = !showDate && previous.map { isSameGroup($0, pending) } == true
             let senderName = ownerName ?? DirectMessageL10n.text("我")
             let appearance = messageAppearance
             let layout = cachedLayout(for: pending, appearance: appearance) ?? {
@@ -1548,11 +1551,18 @@ extension DirectMessageViewController: UITableViewDataSource, UITableViewDelegat
             return UITableViewCell()
         }
         let message = messages[index]
-        // 每条私信均显示精确到秒的时间，各消息独立圆角并展示头像。
-        let showDate = true
-        let isContinuation = false
-        let continuesBelow = false
-        let showAvatar = true
+        // 跨天或间隔超 10 分钟展示居中日期胶囊头，同时每条消息气泡正下方贴边展示精确到秒时间。
+        let showDate = index == timeline.messages.startIndex
+            || !Calendar.current.isDate(message.createdAt, inSameDayAs: timeline.messages[index - 1].createdAt)
+            || message.createdAt.timeIntervalSince(timeline.messages[index - 1].createdAt) > 10 * 60
+        let isContinuation = !showDate && index > timeline.messages.startIndex && isSameGroup(timeline.messages[index - 1], message)
+        let nextMessage: DirectMessage? = index + 1 < messages.endIndex ? timeline.messages[index + 1] : pendingRowMessage
+        let continuesBelow = nextMessage.map {
+            isSameGroup(message, $0)
+                && Calendar.current.isDate(message.createdAt, inSameDayAs: $0.createdAt)
+                && $0.createdAt.timeIntervalSince(message.createdAt) <= 10 * 60
+        } ?? false
+        let showAvatar = !continuesBelow
         let isOwnMessage = message.senderID == ownerID
         let senderName = isOwnMessage ? ownerName ?? DirectMessageL10n.text("我") : title ?? DirectMessageL10n.text("私信")
         let appearance = messageAppearance
