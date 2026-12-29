@@ -286,6 +286,26 @@ nonisolated struct PostDetail: Equatable, Sendable {
     }
 }
 
+enum PostTimestampFormatter {
+    /// 同时展示相对时间与精确时间（如 `3min ago · 2026-12-28 14:32:10`）；仅有一项或两项相同时自动去重。
+    nonisolated static func combinedDisplayText(relative: String?, exact: String?) -> String? {
+        let trimmedRelative = relative?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedExact = exact?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch (!trimmedRelative.isEmpty, !trimmedExact.isEmpty) {
+        case (true, true):
+            return trimmedRelative == trimmedExact
+                ? trimmedExact
+                : "\(trimmedRelative) · \(trimmedExact)"
+        case (false, true):
+            return trimmedExact
+        case (true, false):
+            return trimmedRelative
+        case (false, false):
+            return nil
+        }
+    }
+}
+
 nonisolated struct Comment: Equatable, Sendable {
     let id: String
     /// 缺少 data-comment-id 时，列表可用楼号作为本地标识，但写接口必须使用评论 ID。
@@ -305,15 +325,12 @@ nonisolated struct Comment: Equatable, Sendable {
     let createdAtText: String?
     let createdAtTitleText: String?
 
-    /// 优先展示精确到秒的完整发帖时间（来自 `<time title="YYYY-MM-DD HH:mm:ss">`），缺失时回退相对时间。
+    /// 同时展示相对时间与精确到秒的完整发帖时间（例如 `3min ago · 2026-12-28 14:32:10`）。
     var displayCreatedAtText: String? {
-        if let exact = createdAtTitleText?.trimmingCharacters(in: .whitespacesAndNewlines), !exact.isEmpty {
-            return exact
-        }
-        if let fallback = createdAtText?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
-            return fallback
-        }
-        return nil
+        PostTimestampFormatter.combinedDisplayText(
+            relative: createdAtText,
+            exact: createdAtTitleText
+        )
     }
     let contentHTML: String
     let signatureHTML: String?

@@ -818,7 +818,7 @@ final class DetailCollectionTests: XCTestCase {
         )
         page.render(detail: PostDetail(
             id: "1", title: "测试", authorName: "Bob", avatarURL: nil,
-            metadataText: "5min ago · 日常", detailedMetadataText: "2026-12-28 14:30:00 · 日常",
+            metadataText: "5min ago · 日常", detailedMetadataText: "5min ago · 2026-12-28 14:30:00 · 日常",
             contentHTML: "主帖", visibleMarkdown: "主帖", comments: [comment]
         ))
         let list = try XCTUnwrap(page.collectionList.view)
@@ -827,13 +827,13 @@ final class DetailCollectionTests: XCTestCase {
         let cell = try await waitForCell(list, at: path)
         for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
 
-        // 发帖时间直接展示精确时间且不含注册时间；注册时间默认折叠在等级胶囊内，点击 Lv4 展开/收起
+        // 发帖时间同时展示相对时间与精确时间且不含注册时间；注册时间默认折叠在等级胶囊内，点击 Lv4 展开/收起
         let levelBadge = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-author-level-badge" } as? UILabel)
         XCTAssertFalse(levelBadge.isHidden)
         XCTAssertEqual(levelBadge.text, "Lv4")
         let metaLabel = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-floor-metadata" } as? UILabel)
         let metaText = metaLabel.attributedText?.string ?? metaLabel.text ?? ""
-        XCTAssertEqual(metaText, "2026-12-28 14:32:10")
+        XCTAssertEqual(metaText, "3min ago · 2026-12-28 14:32:10")
         XCTAssertFalse(metaText.contains("注册"))
 
         cell.levelBadgeTapped()

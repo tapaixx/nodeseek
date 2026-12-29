@@ -371,7 +371,11 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         let createdAtTitleText = bodyItem.flatMap { parseExactCreatedAtText(in: $0) }
         let categoryText = bodyItem.flatMap { firstText(in: $0, xpaths: [XPathRules.contentCategory]) }
         let metadataText = [createdAtText, categoryText].compactMap(\.self).joined(separator: " · ").trimmedNonEmpty
-        let detailedMetadataText = [createdAtTitleText ?? createdAtText, categoryText]
+        let combinedCreatedAtText = PostTimestampFormatter.combinedDisplayText(
+            relative: createdAtText,
+            exact: createdAtTitleText
+        )
+        let detailedMetadataText = [combinedCreatedAtText, categoryText]
             .compactMap(\.self)
             .joined(separator: " · ")
             .trimmedNonEmpty

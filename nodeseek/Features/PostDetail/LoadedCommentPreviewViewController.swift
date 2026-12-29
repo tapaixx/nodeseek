@@ -97,7 +97,7 @@ final class LoadedCommentPreviewViewController: UIViewController {
         view.clipsToBounds = true
         preview.configureHeader = { [comment] cell in
             cell.configureHeader(title: nil, requiredLevel: nil, name: comment.authorName, isPoster: comment.isPoster,
-                                 badges: comment.authorBadgeTexts, time: comment.createdAtText, floor: comment.floorText, isHot: comment.isHot)
+                                 badges: comment.authorBadgeTexts, time: comment.displayCreatedAtText, floor: comment.floorText, isHot: comment.isHot)
             cell.configureAuthor(name: comment.authorName, avatarURL: comment.avatarURL, profileURL: nil) { _ in }
         }
         preview.floor.addVotes(like: comment.likeCount, chicken: comment.chickenLegCount, oppose: comment.opposeCount,

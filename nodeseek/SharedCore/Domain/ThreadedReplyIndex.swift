@@ -144,7 +144,7 @@ nonisolated struct ThreadedReplyIndex: Equatable, Sendable {
                 authorProfileURL: detail.authorProfileURL,
                 authorBadgeTexts: detail.authorBadgeTexts,
                 floorText: "#0",
-                createdAtText: detail.metadataText,
+                createdAtText: detail.detailedMetadataText ?? detail.metadataText,
                 contentHTML: detail.contentHTML,
                 markdown: bodyMarkdown,
                 hasVisibleMarkdown: true

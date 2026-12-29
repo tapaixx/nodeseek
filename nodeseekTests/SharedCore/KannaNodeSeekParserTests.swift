@@ -994,7 +994,7 @@ struct KannaNodeSeekParserTests {
         #expect(detail.avatarURL?.path == "/avatar/34378.png")
         #expect(detail.authorProfileURL?.absoluteString == "https://www.nodeseek.com/space/34378#/general")
         #expect(detail.metadataText == "36min ago · 日常")
-        #expect(detail.detailedMetadataText == "2026-04-27 15:57:00 · 日常")
+        #expect(detail.detailedMetadataText == "36min ago · 2026-04-27 15:57:00 · 日常")
         #expect(detail.contentHTML.contains("cdn.nodeimage.com"))
         #expect(detail.contentHTML.contains("喊上你的五指小姐姐一起抢吧"))
         #expect(detail.comments.count == 10)
@@ -1005,6 +1005,7 @@ struct KannaNodeSeekParserTests {
         #expect(detail.comments.first?.floorText == "#4")
         #expect(detail.comments.first?.createdAtText == "34min ago")
         #expect(detail.comments.first?.createdAtTitleText == "2026-04-27 15:58:51")
+        #expect(detail.comments.first?.displayCreatedAtText == "34min ago · 2026-04-27 15:58:51")
         #expect(detail.comments.first?.contentHTML.contains("CPU限制30%") == true)
         #expect(detail.isLastPage == false)
     }
@@ -1517,5 +1518,33 @@ struct KannaNodeSeekParserTests {
 
         #expect(firstPage.isLastPage == false)
         #expect(lastPage.isLastPage)
+    }
+
+    @Test func postTimestampFormatterCombinesRelativeAndExactTimesWithoutDuplication() {
+        #expect(
+            PostTimestampFormatter.combinedDisplayText(
+                relative: "3min ago",
+                exact: "2026-12-28 14:32:10"
+            ) == "3min ago · 2026-12-28 14:32:10"
+        )
+        #expect(
+            PostTimestampFormatter.combinedDisplayText(
+                relative: "2026-12-28 14:32:10",
+                exact: "2026-12-28 14:32:10"
+            ) == "2026-12-28 14:32:10"
+        )
+        #expect(
+            PostTimestampFormatter.combinedDisplayText(
+                relative: "5min ago",
+                exact: nil
+            ) == "5min ago"
+        )
+        #expect(
+            PostTimestampFormatter.combinedDisplayText(
+                relative: nil,
+                exact: "2026-12-28 14:32:10"
+            ) == "2026-12-28 14:32:10"
+        )
+        #expect(PostTimestampFormatter.combinedDisplayText(relative: " ", exact: "") == nil)
     }
 }
