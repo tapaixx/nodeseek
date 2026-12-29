@@ -120,109 +120,28 @@ final class AppMessageCenterTests: XCTestCase {
         XCTAssertEqual(f.client.countCalls, 3)
     }
 
-    func testExistingNotificationEntriesSuppressShortcutAndRespectTabCustomization() {
-        let home = PostListRouter.createModule(layout: .reading)
-        XCTAssertTrue(MessageShortcutPolicy.hasExistingEntry(in: home))
-
-        let settings = AppNavigationLayoutSettings(userDefaults: UserDefaults(suiteName: UUID().uuidString)!)
-        let tabs = MainTabBarController(layoutSettings: settings)
-        XCTAssertTrue(MessageShortcutPolicy.hasExistingEntry(in: tabs))
-        tabs.select(.me)
-        XCTAssertTrue(MessageShortcutPolicy.hasExistingEntry(in: tabs))
-        tabs.applyTabItems([.home, .me])
-        XCTAssertFalse(MessageShortcutPolicy.hasExistingEntry(in: tabs))
-        tabs.select(.home)
-        XCTAssertFalse(MessageShortcutPolicy.hasExistingEntry(in: tabs))
-        XCTAssertFalse(MessageShortcutPolicy.hasExistingEntry(in: UIViewController()))
-    }
-
-    func testNotificationPageRemovesShortcutAndPreservesOriginalActions() async throws {
+    func testNoFloatingOrNavigationBarMessageShortcutIsInjectedOnAnyPage() async throws {
         let f = await fixture()
         let editor = UIViewController()
-        let nav = MessageNavigationController(rootViewController: editor, messageCenter: f.center)
-        let window = try makeWindow(nav)
-        defer { window.isHidden = true }
-        _ = try shortcut(in: nav)
-        let inbox = NotificationViewController(client: f.client, currentAccountStore: f.accounts, isLoggedIn: { false })
-        inbox.loadViewIfNeeded()
-        let originalButtons = inbox.navigationItem.rightBarButtonItems ?? []
-        let staleShortcut = UIBarButtonItem(customView: MessageShortcutButton(frame: .zero))
-        staleShortcut.accessibilityIdentifier = MessageNavigationBar.shortcutID
-        inbox.navigationItem.rightBarButtonItems = originalButtons + [staleShortcut]
-        nav.pushViewController(inbox, animated: false)
-        (nav.navigationBar as? MessageNavigationBar)?.updateShortcut()
-        XCTAssertEqual(inbox.navigationItem.rightBarButtonItems, originalButtons)
-        nav.popViewController(animated: false)
-        _ = try shortcut(in: nav)
-    }
-
-    func testReadingHomeSuppressesFloatingShortcut() async throws {
-        let f = await fixture()
-        let nav = MessageNavigationController(rootViewController: PostListRouter.createModule(layout: .reading), messageCenter: f.center)
-        let window = try makeWindow(nav)
-        defer { window.isHidden = true }
-        f.center.attach(window: window)
-        nav.setNavigationBarHidden(true, animated: false)
-        f.center.updatePresentation()
-        XCTAssertFalse(window.subviews.contains { $0 is MessageShortcutButton })
-    }
-
-    func testShortcutPreservesSaveButtonAndDraftAcrossPagesAndAsyncButtonChanges() async throws {
-        let f = await fixture()
-        f.center.makeInbox = { NotificationViewController(initialTab: $0, client: f.client, currentAccountStore: f.accounts, isLoggedIn: { true }) }
-        let editor = UIViewController()
-        let draft = UITextView(); draft.text = "未发送的帖子草稿"; editor.view.addSubview(draft)
         let save = UIBarButtonItem(title: "保存", style: .done, target: nil, action: nil)
         editor.navigationItem.rightBarButtonItem = save
         let nav = MessageNavigationController(rootViewController: editor, messageCenter: f.center)
         let window = try makeWindow(nav)
         defer { window.isHidden = true }
         f.center.attach(window: window)
-        nav.navigationBar.layoutIfNeeded()
-        XCTAssertTrue(editor.navigationItem.rightBarButtonItem === save)
-        let first = try shortcut(in: nav)
-        XCTAssertEqual(first.accessibilityValue, "0")
-        editor.navigationItem.rightBarButtonItem = UIBarButtonItem(title: "发布", style: .done, target: nil, action: nil)
-        try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(editor.navigationItem.rightBarButtonItems?.filter { $0.accessibilityIdentifier == MessageNavigationBar.shortcutID }.count, 1)
-        XCTAssertEqual(editor.navigationItem.rightBarButtonItem?.title, "发布")
-        UIView.performWithoutAnimation { first.sendActions(for: .touchUpInside) }
-        try await Task.sleep(nanoseconds: 400_000_000)
-        XCTAssertTrue(nav.topViewController is NotificationViewController)
-        XCTAssertEqual(nav.viewControllers.count, 2)
-        f.center.openMessages(in: nav)
-        XCTAssertEqual(nav.viewControllers.count, 2)
-        nav.popViewController(animated: false)
-        XCTAssertTrue(nav.topViewController === editor)
-        XCTAssertEqual(draft.text, "未发送的帖子草稿")
-    }
+        f.client.counts = .init(message: 5, atMe: 2, reply: 1, all: 8)
+        await f.center.refresh()
+        window.layoutIfNeeded()
 
-    func testModalShortcutOpensInsideCurrentModalAndFullScreenFallbackPreservesPage() async throws {
-        let f = await fixture()
-        f.center.makeInbox = { NotificationViewController(initialTab: $0, client: f.client, currentAccountStore: f.accounts, isLoggedIn: { true }) }
-        let root = MessageNavigationController(rootViewController: UIViewController(), messageCenter: f.center)
-        let window = try makeWindow(root)
-        defer { window.isHidden = true }
-        f.center.attach(window: window)
-        let editor = UIViewController()
-        let modal = MessageNavigationController(rootViewController: editor, messageCenter: f.center)
-        root.present(modal, animated: false)
-        modal.view.layoutIfNeeded()
-        try shortcut(in: modal).sendActions(for: .touchUpInside)
-        try await Task.sleep(nanoseconds: 400_000_000)
-        XCTAssertEqual(modal.viewControllers.count, 2)
-        XCTAssertEqual(root.viewControllers.count, 1)
-        modal.dismiss(animated: false)
-        try await Task.sleep(nanoseconds: 300_000_000)
-        let fullScreen = UIViewController(); fullScreen.modalPresentationStyle = .fullScreen
-        root.present(fullScreen, animated: false)
-        XCTAssertTrue(root.presentedViewController === fullScreen)
-        f.center.updatePresentation()
-        let fallback = try XCTUnwrap(window.subviews.compactMap { $0 as? MessageShortcutButton }.first)
-        fallback.sendActions(for: .touchUpInside)
-        try await Task.sleep(nanoseconds: 400_000_000)
-        XCTAssertTrue(fullScreen.presentedViewController is MessageNavigationController)
-        XCTAssertTrue(root.presentedViewController === fullScreen)
+        XCTAssertEqual(editor.navigationItem.rightBarButtonItems, [save])
+        XCTAssertFalse(window.subviews.contains { $0.accessibilityIdentifier == "global-message-shortcut" })
+
+        nav.setNavigationBarHidden(true, animated: false)
+        let fullScreen = UIViewController()
+        fullScreen.modalPresentationStyle = .fullScreen
+        nav.present(fullScreen, animated: false)
+        window.layoutIfNeeded()
+        XCTAssertFalse(window.subviews.contains { $0.accessibilityIdentifier == "global-message-shortcut" })
     }
 
     func testNotificationRoutingUsesCurrentModalAndAlertsSwitchPersistsChoice() async throws {
@@ -234,7 +153,7 @@ final class AppMessageCenterTests: XCTestCase {
         let settings = PushNotificationSettingsViewController(messageCenter: f.center, authorizationStatusProvider: { .authorized })
         let modal = MessageNavigationController(rootViewController: settings, messageCenter: f.center)
         root.present(modal, animated: false)
-        let cell = settings.tableView(settings.tableView, cellForRowAt: IndexPath(row: 0, section: 1))
+        let cell = settings.tableView(settings.tableView, cellForRowAt: IndexPath(row: 0, section: 4))
         let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
         toggle.isOn = false
         toggle.sendActions(for: .valueChanged)
@@ -245,7 +164,7 @@ final class AppMessageCenterTests: XCTestCase {
         XCTAssertEqual(root.viewControllers.count, 1)
     }
 
-    func testShortcutAndBannerLayoutInLightAndDark() async throws {
+    func testBannerLayoutInLightAndDark() async throws {
         for style in [UIUserInterfaceStyle.light, .dark] {
             let f = await fixture()
             let settings = PushNotificationSettingsViewController(messageCenter: f.center, authorizationStatusProvider: { .authorized })
@@ -256,16 +175,6 @@ final class AppMessageCenterTests: XCTestCase {
             f.client.counts = .init(message: 128, atMe: 2, reply: 1, all: 131)
             await f.center.refresh()
             window.layoutIfNeeded()
-            let button = try shortcut(in: nav)
-            XCTAssertEqual(button.accessibilityValue, "131")
-            let badge = try XCTUnwrap(button.subviews.compactMap { $0 as? UIImageView }.first { $0.accessibilityIdentifier == "message-unread-badge" })
-            XCTAssertFalse(badge.isHidden)
-            XCTAssertNotNil(badge.image)
-            XCTAssertEqual(button.bounds.width, 44, accuracy: 1)
-            let frame = button.convert(button.bounds, to: window)
-            XCTAssertLessThanOrEqual(frame.maxX, window.bounds.maxX)
-            XCTAssertGreaterThan(frame.minX, window.bounds.width * 0.65)
-            attach(window, name: "global-messages-\(style == .light ? "light" : "dark")")
             f.client.messages = [message(2)]
             await f.center.refresh()
             try await Task.sleep(nanoseconds: 250_000_000)
@@ -326,11 +235,6 @@ final class AppMessageCenterTests: XCTestCase {
     private func attach(_ window: UIWindow, name: String) {
         let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
         let attachment = XCTAttachment(image: image); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-
-    }
-    private func shortcut(in nav: UINavigationController) throws -> MessageShortcutButton {
-        nav.navigationBar.setNeedsLayout(); nav.navigationBar.layoutIfNeeded()
-        return try XCTUnwrap(nav.navigationBar.topItem?.rightBarButtonItems?.first { $0.accessibilityIdentifier == MessageNavigationBar.shortcutID }?.customView as? MessageShortcutButton)
     }
     private func makeWindow(_ controller: UIViewController) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

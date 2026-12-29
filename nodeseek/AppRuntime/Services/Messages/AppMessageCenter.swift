@@ -22,7 +22,6 @@ final class AppMessageCenter {
     private var ledger = InAppMessageLedger()
     private var remoteReceipts: [String: Date] = [:]
     private weak var window: UIWindow?
-    private weak var floatingShortcut: MessageShortcutButton?
     private weak var banner: MessageBannerView?
     var onNewEvents: (([InAppMessageEvent]) -> Void)?
     var onLocalEvent: ((InAppMessageEvent) async -> Void)?
@@ -47,30 +46,7 @@ final class AppMessageCenter {
         get { defaults.object(forKey: "messages.alerts-enabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "messages.alerts-enabled"); if !newValue { banner?.dismiss() }; changed() }
     }
-    func attach(window: UIWindow) { self.window = window; updatePresentation() }
-    func updatePresentation() {
-        floatingShortcut?.removeFromSuperview()
-        guard let window, let current = visibleController(window.rootViewController), isForeground() else { return }
-        let page = current.navigationController?.topViewController ?? current
-        guard !MessageShortcutPolicy.hasExistingEntry(in: page) else { return }
-        if let nav = current.navigationController as? MessageNavigationController, !nav.isNavigationBarHidden { return }
-        var ancestor: UIViewController? = current
-        while let controller = ancestor {
-            if controller is UIAlertController || controller is SFSafariViewController || controller is UIImagePickerController { return }
-            ancestor = controller.parent
-        }
-        let button = MessageShortcutButton(frame: .zero)
-        button.backgroundColor = .secondarySystemBackground
-        button.layer.cornerRadius = 22
-        button.onTap = { [weak self] in self?.openMessages() }
-        button.update(count: unreadCount.all)
-        window.addSubview(button)
-        NSLayoutConstraint.activate([
-            button.topAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: 4),
-            button.trailingAnchor.constraint(equalTo: window.safeAreaLayoutGuide.trailingAnchor, constant: -12)
-        ])
-        floatingShortcut = button
-    }
+    func attach(window: UIWindow) { self.window = window }
     func openMessages() {
         if let navigation = visibleNavigationController(), !navigation.isNavigationBarHidden { openMessages(in: navigation) }
         else { presentMessageController(makeInbox(preferredTab)) }
@@ -80,13 +56,11 @@ final class AppMessageCenter {
     }
     private func presentMessageController(_ controller: UIViewController) {
         guard let source = visibleController(window?.rootViewController) else { return }
-        floatingShortcut?.removeFromSuperview()
         let navigation = MessageNavigationController(rootViewController: controller, messageCenter: self)
         controller.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak navigation] _ in navigation?.dismiss(animated: true) })
         source.present(navigation, animated: true)
     }
     func start() {
-        updatePresentation()
         guard loop == nil else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -95,7 +69,7 @@ final class AppMessageCenter {
             }
         }
     }
-    func stop() { loop?.cancel(); loop = nil; banner?.dismiss(); floatingShortcut?.removeFromSuperview() }
+    func stop() { loop?.cancel(); loop = nil; banner?.dismiss() }
     @objc private func readStateChanged() { Task { await refresh() } }
     @objc private func sessionClosed() {
         epoch += 1; accountID = nil; ledger = InAppMessageLedger(); remoteReceipts = [:]
@@ -106,7 +80,7 @@ final class AppMessageCenter {
         guard accountID != nil, let counts = NodeSeekNotificationUnreadCountEvent.unreadCount(from: notification) else { return }
         applyCounts(counts, publish: false)
     }
-    private func changed() { floatingShortcut?.update(count: unreadCount.all); NotificationCenter.default.post(name: Self.didChange, object: self) }
+    private func changed() { NotificationCenter.default.post(name: Self.didChange, object: self) }
     private func applyCounts(_ counts: NodeSeekNotificationUnreadCount, publish: Bool = true) {
         guard counts != unreadCount else { return }
         unreadCount = counts; changed()
