@@ -13,19 +13,22 @@ final class SettingsPostsMessagesViewController: UITableViewController {
     private let readLaterSettings: ReadLaterSettings
     private let clipboardSettings: ClipboardLinkSettings
     private let peerReadSettings: DirectMessagePeerReadSettings
+    private let sellerTagSettings: SellerTagDisplaySettings
 
     init(
         signatureDisplaySettings: PostSignatureDisplaySettings = .shared,
         replyPaginationSettings: ReplyPaginationDisplaySettings = .shared,
         readLaterSettings: ReadLaterSettings = .shared,
         clipboardSettings: ClipboardLinkSettings = .shared,
-        peerReadSettings: DirectMessagePeerReadSettings = .shared
+        peerReadSettings: DirectMessagePeerReadSettings = .shared,
+        sellerTagSettings: SellerTagDisplaySettings = .shared
     ) {
         self.signatureDisplaySettings = signatureDisplaySettings
         self.replyPaginationSettings = replyPaginationSettings
         self.readLaterSettings = readLaterSettings
         self.clipboardSettings = clipboardSettings
         self.peerReadSettings = peerReadSettings
+        self.sellerTagSettings = sellerTagSettings
         super.init(style: .insetGrouped)
         title = SettingsL10n.text("帖子与私信")
     }
@@ -44,7 +47,7 @@ final class SettingsPostsMessagesViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section) {
-        case .posts: return 3
+        case .posts: return 4
         // 总开关打开后才有侧滑子开关。
         case .readLater: return readLaterSettings.isEnabled ? 2 : 1
         default: return 1
@@ -94,7 +97,7 @@ final class SettingsPostsMessagesViewController: UITableViewController {
                 identifier: "settings-reply-pagination-cell",
                 switchIdentifier: "settings-reply-pagination-switch"
             ) { [replyPaginationSettings] in replyPaginationSettings.setShowsInlineBar($0) }
-        case (.posts, _):
+        case (.posts, 2):
             return SettingsCells.toggle(
                 SettingsL10n.text("剪贴板链接提示"),
                 detail: SettingsL10n.text("回到 App 时只检测有没有网址，点「粘贴」后才读取内容。"),
@@ -103,6 +106,15 @@ final class SettingsPostsMessagesViewController: UITableViewController {
                 identifier: "settings-clipboard-link-cell",
                 switchIdentifier: "settings-clipboard-link-switch"
             ) { [clipboardSettings] in clipboardSettings.isEnabled = $0 }
+        case (.posts, _):
+            return SettingsCells.toggle(
+                "显示用户交易标签",
+                detail: "同步 nodeseek-seller 公开名录，标记高频买卖与已删帖记录。",
+                symbol: "tag",
+                isOn: sellerTagSettings.isEnabled,
+                identifier: "settings-seller-tags-cell",
+                switchIdentifier: "settings-seller-tags-switch"
+            ) { [sellerTagSettings] in sellerTagSettings.setEnabled($0) }
         case (.readLater, 0):
             return SettingsCells.toggle(
                 SettingsL10n.text("开启稍后阅读"),

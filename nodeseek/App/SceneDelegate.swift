@@ -107,6 +107,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         AppMessageCenter.shared.start()
         DirectPushMonitor.shared.start()
+        NodeSeekSellerBadgeStore.shared.refreshIfNeeded()
         clipboardLink.sceneDidBecomeActive()
         clipboardTask?.cancel()
         clipboardTask = Task { @MainActor [weak self] in

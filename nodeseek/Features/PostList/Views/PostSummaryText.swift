@@ -49,20 +49,45 @@ enum PostSummaryText {
         let author = SpecialFollowKeywordHighlighter.attributedText(
             string: name, baseAttributes: attributes, rules: specialFollowRules
         )
+        let sellerAttachment: NSAttributedString? = {
+            guard let sellerBadge = NodeSeekSellerBadgeStore.shared.badge(
+                profileURL: post.authorProfileURL,
+                avatarURL: post.avatarURL
+            ),
+            let badgeAttr = ListSellerBadgeRasterizer.shared.attributedBadge(for: sellerBadge, metadataFont: font) else {
+                return nil
+            }
+            let combined = NSMutableAttributedString(string: " ", attributes: attributes)
+            combined.append(badgeAttr)
+            return combined
+        }()
+        let authorWithBadge: NSAttributedString = {
+            guard let sellerAttachment else { return author }
+            let combined = NSMutableAttributedString(attributedString: author)
+            combined.append(sellerAttachment)
+            return combined
+        }()
         let metrics = NSAttributedString(attributedString: metadata)
         metadata.insert(separator, at: 0)
-        metadata.insert(author, at: 0)
+        metadata.insert(authorWithBadge, at: 0)
         guard availableWidth.isFinite, ceil(metadata.size().width) > availableWidth else { return metadata }
 
         // 组合后的字距与各片段单独测量略有差异，只采用整行确实放得下的结果。
         let ellipsis = NSAttributedString(string: "…", attributes: attributes)
-        let budget = availableWidth - ceil(metrics.size().width + separator.size().width + ellipsis.size().width)
+        let sellerWidth = sellerAttachment.map { ceil($0.size().width) } ?? 0
+        let budget = availableWidth - ceil(metrics.size().width + separator.size().width + ellipsis.size().width) - sellerWidth
         if budget > 0 {
             let count = CTTypesetterSuggestClusterBreak(CTTypesetterCreateWithAttributedString(author), 0, budget)
             if count > 0, count < author.length {
                 let prefix = author.attributedSubstring(from: NSRange(location: 0, length: count))
                 if prefix.string.count >= 2 {
-                    metadata.replaceCharacters(in: NSRange(location: count, length: author.length - count), with: ellipsis)
+                    metadata.setAttributedString(metrics)
+                    metadata.insert(separator, at: 0)
+                    if let sellerAttachment {
+                        metadata.insert(sellerAttachment, at: 0)
+                    }
+                    metadata.insert(ellipsis, at: 0)
+                    metadata.insert(prefix, at: 0)
                     if ceil(metadata.size().width) <= availableWidth { return metadata }
                 }
             }
@@ -70,8 +95,14 @@ enum PostSummaryText {
         // 短名字省略到只剩一个字时，优先让出浏览数的位置。
         metadata.setAttributedString(essential)
         metadata.insert(separator, at: 0)
-        metadata.insert(author, at: 0)
-        if ceil(metadata.size().width) > availableWidth { return metrics }
+        metadata.insert(authorWithBadge, at: 0)
+        if ceil(metadata.size().width) > availableWidth {
+            // 仍放不下时先退回不含浏览数但保留作者名（不带长标签）的布局，最后才只留指标。
+            metadata.setAttributedString(essential)
+            metadata.insert(separator, at: 0)
+            metadata.insert(author, at: 0)
+            if ceil(metadata.size().width) > availableWidth { return metrics }
+        }
         return metadata
     }
 

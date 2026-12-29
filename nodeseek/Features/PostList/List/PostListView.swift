@@ -343,6 +343,12 @@ final class PostListView: UIView {
             name: SpecialFollowKeywordStore.didChangeNotification,
             object: SpecialFollowKeywordStore.shared
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(specialFollowKeywordsDidChange(_:)),
+            name: NodeSeekSellerBadgeStore.didChangeNotification,
+            object: nil
+        )
 
         addSubview(tableView)
         addSubview(errorStackView)

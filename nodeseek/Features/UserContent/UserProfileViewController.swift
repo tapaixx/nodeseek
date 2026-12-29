@@ -86,6 +86,8 @@ final class UserProfileViewController: UIViewController {
         avatarControl.addInteraction(UIContextMenuInteraction(delegate: self))
         setupFollowButton()
         NotificationCenter.default.addObserver(self, selector: #selector(blockListChanged(_:)), name: .nodeSeekBlockListChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sellerBadgesDidChange), name: NodeSeekSellerBadgeStore.didChangeNotification, object: nil)
+        NodeSeekSellerBadgeStore.shared.refreshIfNeeded()
         loadProfile(showsIndicator: true)
     }
 
@@ -245,6 +247,11 @@ final class UserProfileViewController: UIViewController {
         loadProfile(showsIndicator: false)
     }
 
+    @objc private func sellerBadgesDidChange() {
+        guard let profile, !scrollView.isHidden else { return }
+        rebuildContent(with: profile)
+    }
+
     // MARK: - 内容
 
     private func rebuildContent(with profile: UserProfileRecord) {
@@ -320,6 +327,17 @@ final class UserProfileViewController: UIViewController {
             meta += AppL10n.format(" · 加入 %@ 天", days)
         }
         infoStack.addArrangedSubview(makeLabel(meta, size: 12.5, color: .secondaryLabel))
+        if let sellerBadge = NodeSeekSellerBadgeStore.shared.badge(forUID: profile.uid) {
+            let sellerButton = SellerTagBadgeButton()
+            sellerButton.configure(badge: sellerBadge, font: AppTypography.commentBadgeFont())
+            sellerButton.onTap = { [weak self] in
+                SellerTagDetailSheetViewController.present(badge: sellerBadge, from: self)
+            }
+            let sellerRow = UIStackView(arrangedSubviews: [sellerButton, UIView()])
+            sellerRow.axis = .horizontal
+            sellerRow.alignment = .center
+            infoStack.addArrangedSubview(sellerRow)
+        }
 
         let header = UIStackView(arrangedSubviews: [avatarControl, infoStack])
         header.axis = .horizontal

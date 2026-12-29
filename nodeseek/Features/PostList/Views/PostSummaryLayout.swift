@@ -17,6 +17,7 @@ struct PostSummaryLayout: @unchecked Sendable {
         let userInterfaceStyle: UIUserInterfaceStyle
         let displayScale: CGFloat
         let specialFollowRules: [SpecialFollowKeywordRule]
+        let sellerBadgeVersion: UInt64 = NodeSeekSellerBadgeStore.shared.version
         /// 搜索结果里要高亮的关键词；首页等普通列表为空。
         var searchHighlightTerms: [String] = []
         var showsCategory = false

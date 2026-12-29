@@ -813,6 +813,7 @@ private final class ThreadedReplyCell: UICollectionViewCell {
     private let headerRow = UIStackView()
     private let authorLabel = UILabel()
     private let posterBadge = UILabel()
+    private let sellerBadgeButton = SellerTagBadgeButton()
     private let floorLabel = UILabel()
     private let parentBadgeLabel = UILabel()
     private let placeholderLabel = UILabel()
@@ -866,11 +867,14 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         floorLabel.setContentHuggingPriority(.required, for: .horizontal)
         floorLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
+        sellerBadgeButton.isHidden = true
+
         headerRow.axis = .horizontal
         headerRow.alignment = .center
         headerRow.spacing = 6
         headerRow.addArrangedSubview(authorLabel)
         headerRow.addArrangedSubview(posterBadge)
+        headerRow.addArrangedSubview(sellerBadgeButton)
         headerRow.addArrangedSubview(UIView())
         headerRow.addArrangedSubview(floorLabel)
 
@@ -950,6 +954,8 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         avatarView.image = nil
         authorProfileURL = nil
         onAuthorTapped = nil
+        sellerBadgeButton.isHidden = true
+        sellerBadgeButton.onTap = nil
         bodyStack.removeFromSuperview()
         bodyStack = DetailBlockStack()
         bodyStack.axis = .vertical
@@ -1001,6 +1007,19 @@ private final class ThreadedReplyCell: UICollectionViewCell {
         authorLabel.text = comment.authorName
         posterBadge.font = badgeFont
         posterBadge.isHidden = !comment.isPoster
+        if let sellerBadge = NodeSeekSellerBadgeStore.shared.badge(
+            profileURL: comment.authorProfileURL,
+            avatarURL: comment.avatarURL
+        ) {
+            sellerBadgeButton.configure(badge: sellerBadge, font: badgeFont)
+            sellerBadgeButton.isHidden = false
+            sellerBadgeButton.onTap = { [weak self] in
+                SellerTagDetailSheetViewController.present(badge: sellerBadge, from: self?.window?.rootViewController)
+            }
+        } else {
+            sellerBadgeButton.isHidden = true
+            sellerBadgeButton.onTap = nil
+        }
         floorLabel.font = smallFont
         floorLabel.text = "#\(floor)"
         floorLabel.accessibilityIdentifier = "threaded-reply-floor-\(floor)"

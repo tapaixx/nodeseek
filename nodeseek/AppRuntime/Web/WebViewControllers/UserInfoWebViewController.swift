@@ -38,6 +38,21 @@ final class UserInfoWebViewController: BaseWebViewController {
     override func configureNavigationItems() {
         super.configureNavigationItems()
         let url = webView.url ?? initialURL
+        if NodeSeekSite.isNodeSeekHost(url),
+           let uid = NodeSeekSellerDirectory.extractUID(profileURL: url),
+           let sellerBadge = NodeSeekSellerBadgeStore.shared.badge(forUID: uid),
+           let more = navigationItem.rightBarButtonItem {
+            let sellerItem = UIBarButtonItem(
+                title: sellerBadge.badgeTitleText,
+                image: UIImage(systemName: "tag"),
+                primaryAction: UIAction { [weak self] _ in
+                    SellerTagDetailSheetViewController.present(badge: sellerBadge, from: self)
+                }
+            )
+            sellerItem.accessibilityIdentifier = "user-web-seller-tag-button"
+            navigationItem.rightBarButtonItems = [more, sellerItem]
+            return
+        }
         guard NodeSeekSite.isNodeSeekHost(url), url.path == "/board",
               let more = navigationItem.rightBarButtonItem else { return }
         let icon: UIImage?
