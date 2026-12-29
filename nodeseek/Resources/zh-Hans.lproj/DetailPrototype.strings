@@ -97,3 +97,22 @@
 "reply-published-go-last-page" = "评论已发布，前往末页";
 "reply-published-go-last-page-hint" = "跳到最后一页底部查看";
 "last-page-loading" = "正在前往末页";
+
+"image-url-title" = "图片原始链接与状态";
+"image-copy-url" = "复制原始链接";
+"image-copy-diagnostics" = "复制完整诊断信息";
+"image-inspect-url" = "查看完整链接与诊断";
+"image-reload" = "重新加载图片";
+"image-view-large" = "查看大图";
+"image-url-copied" = "已复制图片原始链接";
+"image-host-prefix" = "图床域名：";
+"image-original-url-prefix" = "原始链接：";
+"image-resolved-url-prefix" = "请求链接：";
+"image-status-prefix" = "当前状态：";
+"image-status-loading" = "正在加载图片…";
+"image-status-loading-elapsed" = "正在加载（已等待 %.1fs）";
+"image-status-loaded" = "已加载";
+"image-status-failed" = "图片加载失败";
+"image-source-cache" = "缓存";
+"image-source-network" = "网络";
+"image-no-referer-fallback" = "无 Referer 兼容加载";

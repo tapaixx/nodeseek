@@ -106,6 +106,67 @@ final class DetailImagePlaceholderTests: XCTestCase {
         }
     }
 
+    func testLongPressContextMenuExposesOriginalURLAcrossLoadingFailedAndLoadedStates() throws {
+        let originalURL = try XCTUnwrap(URL(string: "http://slow-img.example.org/uploads/2026/12/sample-test.webp"))
+        ImageLoadDiagnosticsStore.shared.clear(for: originalURL)
+        defer { ImageLoadDiagnosticsStore.shared.clear(for: originalURL) }
+
+        let block = DetailImageBlockView(
+            imageBlock: RenderedImageBlock(url: originalURL, altText: "sample"),
+            imageKind: .normal,
+            onImageLoaded: { _, _ in },
+            onImageTapped: {}
+        )
+        XCTAssertTrue(block.interactions.contains { $0 is UIContextMenuInteraction })
+
+        // 1. 加载中状态：菜单标题包含原始链接以及自动升级后的 HTTPS 请求链接
+        XCTAssertEqual(block.inspectionLoadState, .loading)
+        let loadingMenu = block.makeContextMenuForTesting()
+        XCTAssertTrue(loadingMenu.title.contains("http://slow-img.example.org/uploads/2026/12/sample-test.webp"))
+        XCTAssertTrue(loadingMenu.title.contains("https://slow-img.example.org/uploads/2026/12/sample-test.webp"))
+        let loadingActionTitles = loadingMenu.children.compactMap { ($0 as? UIAction)?.title }
+        XCTAssertTrue(loadingActionTitles.contains(DetailListStrings.text("image-copy-url")))
+        XCTAssertTrue(loadingActionTitles.contains(DetailListStrings.text("image-reload")))
+        XCTAssertFalse(loadingActionTitles.contains(DetailListStrings.text("image-view-large")))
+
+        // 2. 失败状态：菜单标题直接展示具体失败诊断原因
+        ImageLoadDiagnosticsStore.shared.recordFailure(
+            originalURL: originalURL,
+            resolvedURL: ImageURLResolver.resolve(originalURL),
+            reason: "HTTP 403（拒绝访问或防盗链拦截）",
+            httpStatusCode: 403,
+            mimeType: "text/plain",
+            byteCount: 19,
+            durationMs: 420
+        )
+        block.applyLoadedImage(.failure)
+        XCTAssertEqual(block.inspectionLoadState, .failed)
+        let failedMenu = block.makeContextMenuForTesting()
+        XCTAssertTrue(failedMenu.title.contains(originalURL.absoluteString))
+        XCTAssertTrue(failedMenu.title.contains("HTTP 403"))
+
+        // 3. 已加载状态：支持查看大图 + 复制原始链接
+        let validImage = try XCTUnwrap(ImageRenderer.downsampledImage(data: DetailWebPTestFixture.data(), maxPixelSize: 120))
+        ImageLoadDiagnosticsStore.shared.recordSuccess(
+            originalURL: originalURL,
+            resolvedURL: try XCTUnwrap(ImageURLResolver.resolve(originalURL)),
+            source: .network,
+            byteCount: 4096,
+            mimeType: "image/webp",
+            durationMs: 180,
+            retriedWithoutReferer: true
+        )
+        block.applyLoadedImage(DetailInlineImageResult(image: validImage, resolvedKind: nil, originalSize: CGSize(width: 640, height: 640)))
+        XCTAssertEqual(block.inspectionLoadState, .loaded)
+        let loadedMenu = block.makeContextMenuForTesting()
+        let loadedActionTitles = loadedMenu.children.compactMap { ($0 as? UIAction)?.title }
+        XCTAssertTrue(loadedActionTitles.contains(DetailListStrings.text("image-view-large")))
+        XCTAssertTrue(loadedActionTitles.contains(DetailListStrings.text("image-copy-url")))
+
+        DetailImageURLInspector.copyOriginalURL(originalURL)
+        XCTAssertEqual(UIPasteboard.general.string, originalURL.absoluteString)
+    }
+
     private func descendants<T: UIView>(of view: UIView, type: T.Type) -> [T] {
         view.subviews.flatMap { child in
             (child as? T).map { [$0] } ?? descendants(of: child, type: type)

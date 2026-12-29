@@ -1060,6 +1060,131 @@ struct DetailImageLoaderTests {
         </svg>
         """.utf8)
     }
+
+    @Test func nonHTMLHTTPErrorsDoNotPoisonDiskCacheAndRefererFallbackRecoversThirdPartyHotlink403() async throws {
+        let directory = Self.makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        DetailHTTPImageStubProtocol.reset()
+        let config = Self.urlSessionConfiguration(protocolType: DetailHTTPImageStubProtocol.self)
+        let session = URLSession(configuration: config)
+        let loader = DetailImageLoader(session: session, cacheDirectory: directory)
+        let validWebP = try DetailWebPTestFixture.data(name: "static")
+
+        // 1. 第三方图床返回非 HTML 的 429 文本（如 Cloudflare error code: 1015），绝不能写入磁盘缓存污染后续加载
+        let rateLimitedURL = try #require(URL(string: "https://external-bed.example.net/rate-limited.webp"))
+        DetailHTTPImageStubProtocol.setHandler(for: rateLimitedURL) { _ in
+            (429, "text/plain", Data("error code: 1015".utf8))
+        }
+        let failedResult: DetailInlineImageResult = await withCheckedContinuation { continuation in
+            loader.loadImageForInlineResult(rateLimitedURL, maxPixelWidth: 320, displayScale: 1) {
+                continuation.resume(returning: $0)
+            }
+        }
+        #expect(failedResult.isFallback)
+        let failedSnapshot = ImageLoadDiagnosticsStore.shared.snapshot(for: rateLimitedURL)
+        if case let .failed(reason, statusCode, _, _, _) = failedSnapshot?.phase {
+            #expect(statusCode == 429)
+            #expect(reason.contains("429"))
+        } else {
+            Issue.record("Expected HTTP 429 failure diagnostic snapshot")
+        }
+
+        // 恢复正常后无需清缓存即可直接加载成功
+        DetailHTTPImageStubProtocol.setHandler(for: rateLimitedURL) { _ in
+            (200, "image/webp", validWebP)
+        }
+        let recoveredResult: DetailInlineImageResult = await withCheckedContinuation { continuation in
+            loader.loadImageForInlineResult(rateLimitedURL, maxPixelWidth: 320, displayScale: 1) {
+                continuation.resume(returning: $0)
+            }
+        }
+        #expect(!recoveredResult.isFallback)
+        #expect(recoveredResult.originalSize == CGSize(width: 32, height: 24))
+
+        // 2. 第三方防盗链图床拒绝站内 Referer 返回 403 时，自动无 Referer 重试一次并成功加载
+        let hotlinkURL = try #require(URL(string: "https://hotlink-guard.example.org/pic.webp"))
+        var seenReferers: [String?] = []
+        DetailHTTPImageStubProtocol.setHandler(for: hotlinkURL) { request in
+            let referer = request.value(forHTTPHeaderField: "Referer")
+            seenReferers.append(referer)
+            if referer != nil {
+                return (403, "text/plain", Data("403 Forbidden".utf8))
+            }
+            return (200, "image/webp", validWebP)
+        }
+        let hotlinkResult: DetailInlineImageResult = await withCheckedContinuation { continuation in
+            loader.loadImageForInlineResult(hotlinkURL, maxPixelWidth: 320, displayScale: 1) {
+                continuation.resume(returning: $0)
+            }
+        }
+        #expect(!hotlinkResult.isFallback)
+        #expect(seenReferers.count == 2)
+        #expect(seenReferers[0] == WebRequestFingerprint.referer)
+        #expect(seenReferers[1] == nil)
+
+        // 3. 若磁盘上已残留早期版本写入的损坏非图片字节，读取失败后自动剔除并从网络自愈重拉
+        let poisonedURL = try #require(URL(string: "https://poisoned-cache.example.org/recover.webp"))
+        let originalsCache = ImageDiskCache(directory: directory.appendingPathComponent("originals", isDirectory: true))
+        try originalsCache.store(Data("corrupted plain text error".utf8), for: poisonedURL)
+        DetailHTTPImageStubProtocol.setHandler(for: poisonedURL) { _ in
+            (200, "image/webp", validWebP)
+        }
+        let healedResult: DetailInlineImageResult = await withCheckedContinuation { continuation in
+            loader.loadImageForInlineResult(poisonedURL, maxPixelWidth: 320, displayScale: 1) {
+                continuation.resume(returning: $0)
+            }
+        }
+        #expect(!healedResult.isFallback)
+        #expect(healedResult.originalSize == CGSize(width: 32, height: 24))
+    }
+}
+
+private final class DetailHTTPImageStubProtocol: URLProtocol, @unchecked Sendable {
+    typealias Handler = @Sendable (URLRequest) -> (statusCode: Int, mimeType: String, data: Data)
+
+    private static let lock = NSLock()
+    private static var handlers: [String: Handler] = [:]
+
+    static func reset() {
+        lock.lock()
+        handlers.removeAll()
+        lock.unlock()
+    }
+
+    static func setHandler(for url: URL, handler: @escaping Handler) {
+        lock.lock()
+        handlers[url.absoluteString] = handler
+        lock.unlock()
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.lock.lock()
+        let handler = Self.handlers[url.absoluteString]
+        Self.lock.unlock()
+        guard let handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
+            return
+        }
+        let reply = handler(request)
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: reply.statusCode,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": reply.mimeType]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: reply.data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class DetailImageURLProtocol: URLProtocol, @unchecked Sendable {

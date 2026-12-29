@@ -98,3 +98,22 @@
 "reply-published-go-last-page" = "Reply posted. Go to last page";
 "reply-published-go-last-page-hint" = "Jumps to the bottom of the last page";
 "last-page-loading" = "Going to last page";
+
+"image-url-title" = "Original Image URL & Status";
+"image-copy-url" = "Copy Original URL";
+"image-copy-diagnostics" = "Copy Diagnostic Details";
+"image-inspect-url" = "Inspect Full URL & Diagnostics";
+"image-reload" = "Reload Image";
+"image-view-large" = "View Full Image";
+"image-url-copied" = "Copied original image URL";
+"image-host-prefix" = "Host:";
+"image-original-url-prefix" = "Original URL:";
+"image-resolved-url-prefix" = "Request URL:";
+"image-status-prefix" = "Status:";
+"image-status-loading" = "Loading image…";
+"image-status-loading-elapsed" = "Loading (waited %.1fs)";
+"image-status-loaded" = "Loaded";
+"image-status-failed" = "Failed to load image";
+"image-source-cache" = "Cache";
+"image-source-network" = "Network";
+"image-no-referer-fallback" = "Loaded without Referer";

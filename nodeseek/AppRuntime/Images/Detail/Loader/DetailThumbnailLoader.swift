@@ -118,6 +118,15 @@ final class DetailThumbnailLoader {
         }
     }
 
+    /// 清理单张图片的 thumbnail 内存与磁盘缓存，供用户手动重新加载使用。
+    func evictCachedThumbnail(for imageURL: URL) {
+        guard let resolvedURL = ImageURLResolver.resolve(imageURL) else { return }
+        stateQueue.sync {
+            thumbnailImageCache[resolvedURL] = nil
+        }
+        try? FileManager.default.removeItem(at: cacheFiles.thumbnailCacheURL(for: resolvedURL))
+    }
+
     /// 清理 thumbnail 内存缓存、等待回调和磁盘缓存。
     func clearCache() throws {
         stateQueue.sync {

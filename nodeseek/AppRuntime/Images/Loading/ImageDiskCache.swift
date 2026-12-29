@@ -32,6 +32,10 @@ final class ImageDiskCache {
         ImageDiskCacheMaintenance.shared.noteWrite(bytes: data.count)
     }
 
+    func remove(for url: URL) {
+        try? FileManager.default.removeItem(at: cacheURL(for: url))
+    }
+
     func clear() throws {
         try CacheDirectoryDiscarder.discard(directory)
     }

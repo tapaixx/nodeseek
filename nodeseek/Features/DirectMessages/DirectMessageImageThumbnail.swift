@@ -5,8 +5,19 @@ final class DirectMessageImageThumbnail: UIButton {
     private let imageURL: URL
     private var loadTask: Task<Void, Never>?
     private var didFinishLoading = false
+    private var hasFailed = false
     private let preview = UIImageView()
     private let spinner = UIActivityIndicatorView(style: .medium)
+    private lazy var urlContextMenuController = DetailImageContextMenuController(
+        hostView: self,
+        urlProvider: { [weak self] in self?.imageURL ?? NodeSeekSite.baseURL },
+        stateProvider: { [weak self] in
+            guard let self else { return .loading }
+            if self.hasFailed { return .failed }
+            return self.didFinishLoading ? .loaded : .loading
+        },
+        onReload: { [weak self] in self?.reloadImage() }
+    )
 
     init(url: URL, alt: String) {
         self.imageURL = url
@@ -19,6 +30,7 @@ final class DirectMessageImageThumbnail: UIButton {
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.5
         updateBorderColor()
+        addInteraction(UIContextMenuInteraction(delegate: urlContextMenuController))
 
         preview.translatesAutoresizingMaskIntoConstraints = false
         preview.contentMode = .center
@@ -84,6 +96,7 @@ final class DirectMessageImageThumbnail: UIButton {
 
     private func show(_ image: UIImage, animated: Bool) {
         didFinishLoading = true
+        hasFailed = false
         spinner.stopAnimating()
         preview.contentMode = .scaleAspectFill
         preview.image = image
@@ -98,12 +111,24 @@ final class DirectMessageImageThumbnail: UIButton {
     }
 
     private func showFailure() {
+        hasFailed = true
         preview.contentMode = .center
         preview.image = UIImage(
             systemName: "photo.badge.exclamationmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
         )
         preview.alpha = 1
+    }
+
+    private func reloadImage() {
+        loadTask?.cancel()
+        loadTask = nil
+        didFinishLoading = false
+        hasFailed = false
+        KingfisherManager.shared.cache.removeImage(forKey: imageURL.cacheKey)
+        if window != nil {
+            loadImage()
+        }
     }
 
     private func updateBorderColor() {

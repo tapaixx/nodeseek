@@ -339,6 +339,18 @@ private final class DetailTableImageView: UIImageView {
     private let targetPixelWidth: CGFloat
     private let onTapped: () -> Void
     private var loadToken: UUID?
+    private var hasFailed = false
+    private lazy var urlContextMenuController = DetailImageContextMenuController(
+        hostView: self,
+        urlProvider: { [weak self] in self?.imageURL ?? NodeSeekSite.baseURL },
+        stateProvider: { [weak self] in
+            guard let self else { return .loading }
+            if self.hasFailed { return .failed }
+            return self.image != nil ? .loaded : .loading
+        },
+        onViewLarge: { [weak self] in self?.handleTap() },
+        onReload: { [weak self] in self?.reloadImage() }
+    )
 
     init(
         imageURL: URL,
@@ -355,6 +367,7 @@ private final class DetailTableImageView: UIImageView {
         clipsToBounds = true
         isUserInteractionEnabled = true
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+        addInteraction(UIContextMenuInteraction(delegate: urlContextMenuController))
     }
 
     required init?(coder: NSCoder) {
@@ -369,7 +382,11 @@ private final class DetailTableImageView: UIImageView {
             return
         }
         guard loadToken == nil else { return }
+        startLoad()
+    }
 
+    private func startLoad() {
+        hasFailed = false
         let token = UUID()
         loadToken = token
         let displayScale = max(traitCollection.displayScale, 1)
@@ -378,12 +395,27 @@ private final class DetailTableImageView: UIImageView {
                 maxPixelWidth: targetPixelWidth * displayScale,
                 displayScale: displayScale
             )
-            .load { [weak self] image in
+            .loadResult { [weak self] result in
                 DispatchQueue.main.async {
                     guard let self, self.loadToken == token else { return }
-                    self.image = image
+                    if result.isFallback || result.image == nil {
+                        self.hasFailed = true
+                        self.image = nil
+                    } else {
+                        self.hasFailed = false
+                        self.image = result.image
+                    }
                 }
             }
+    }
+
+    private func reloadImage() {
+        DetailImageLoader.shared.evictCachedImage(for: imageURL)
+        loadToken = nil
+        image = nil
+        hasFailed = false
+        guard superview != nil else { return }
+        startLoad()
     }
 
     @objc

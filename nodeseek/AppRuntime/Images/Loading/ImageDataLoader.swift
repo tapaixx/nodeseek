@@ -14,7 +14,7 @@ struct ImageDataPayload: Equatable {
     let source: ImageDataSource
 }
 
-enum ImageDataSource: String, Equatable {
+nonisolated enum ImageDataSource: String, Equatable, Sendable {
     case dataURL
     case disk
     case network
@@ -64,16 +64,40 @@ final class ImageDataLoader {
         if imageURL.isFileURL {
             DispatchQueue.global(qos: .userInitiated).async {
                 guard let data = try? Data(contentsOf: imageURL),
+                      !data.isEmpty,
                       !HTMLPayloadInspector.looksLikeHTMLPayload(data) else {
+                    ImageLoadDiagnosticsStore.shared.recordFailure(
+                        originalURL: imageURL,
+                        resolvedURL: imageURL,
+                        reason: "本地图片文件不可用或内容非图片"
+                    )
                     completion(.failure(.unavailable))
                     return
                 }
+                ImageLoadDiagnosticsStore.shared.recordSuccess(
+                    originalURL: imageURL,
+                    resolvedURL: imageURL,
+                    source: .disk,
+                    byteCount: data.count,
+                    mimeType: nil,
+                    durationMs: nil,
+                    retriedWithoutReferer: false
+                )
                 completion(.success(ImageDataPayload(data: data, mimeType: nil, resolvedURL: imageURL, source: .disk)))
             }
             return
         }
 
         if let dataURLPayload = Self.decodeDataURL(imageURL) {
+            ImageLoadDiagnosticsStore.shared.recordSuccess(
+                originalURL: imageURL,
+                resolvedURL: imageURL,
+                source: .dataURL,
+                byteCount: dataURLPayload.data.count,
+                mimeType: dataURLPayload.mimeType,
+                durationMs: nil,
+                retriedWithoutReferer: false
+            )
             completion(.success(ImageDataPayload(
                 data: dataURLPayload.data,
                 mimeType: dataURLPayload.mimeType,
@@ -84,20 +108,36 @@ final class ImageDataLoader {
         }
 
         guard let resolvedURL = ImageURLResolver.resolve(imageURL) else {
+            ImageLoadDiagnosticsStore.shared.recordFailure(
+                originalURL: imageURL,
+                resolvedURL: nil,
+                reason: "图片 URL 格式无效"
+            )
             completion(.failure(.invalidURL))
             return
         }
 
-        if let diskData = diskCache.data(for: resolvedURL),
-           HTMLPayloadInspector.looksLikeHTMLPayload(diskData) == false
-        {
-            completion(.success(ImageDataPayload(
-                data: diskData,
-                mimeType: nil,
-                resolvedURL: resolvedURL,
-                source: .disk
-            )))
-            return
+        if let diskData = diskCache.data(for: resolvedURL) {
+            if !diskData.isEmpty, HTMLPayloadInspector.looksLikeHTMLPayload(diskData) == false {
+                ImageLoadDiagnosticsStore.shared.recordSuccess(
+                    originalURL: imageURL,
+                    resolvedURL: resolvedURL,
+                    source: .disk,
+                    byteCount: diskData.count,
+                    mimeType: nil,
+                    durationMs: nil,
+                    retriedWithoutReferer: false
+                )
+                completion(.success(ImageDataPayload(
+                    data: diskData,
+                    mimeType: nil,
+                    resolvedURL: resolvedURL,
+                    source: .disk
+                )))
+                return
+            } else {
+                diskCache.remove(for: resolvedURL)
+            }
         }
 
         let shouldStartRequest = stateQueue.sync { () -> Bool in
@@ -111,11 +151,66 @@ final class ImageDataLoader {
         }
         guard shouldStartRequest else { return }
 
-        session.dataTask(with: ImageRequestFactory.makeRequest(url: resolvedURL)) { [weak self] data, response, _ in
+        let startedAt = Date()
+        ImageLoadDiagnosticsStore.shared.recordLoading(
+            originalURL: imageURL,
+            resolvedURL: resolvedURL,
+            startedAt: startedAt
+        )
+        performNetworkFetch(
+            originalURL: imageURL,
+            resolvedURL: resolvedURL,
+            startedAt: startedAt,
+            includeReferer: true
+        )
+    }
+
+    private func performNetworkFetch(
+        originalURL: URL,
+        resolvedURL: URL,
+        startedAt: Date,
+        includeReferer: Bool
+    ) {
+        var request = ImageRequestFactory.makeRequest(url: resolvedURL)
+        if !includeReferer {
+            request.setValue(nil, forHTTPHeaderField: "Referer")
+        }
+
+        session.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
+            let httpStatus = (response as? HTTPURLResponse)?.statusCode
+            let isHTTPError = httpStatus.map { !(200 ..< 300).contains($0) } ?? false
+
+            if includeReferer,
+               let httpStatus,
+               [401, 403].contains(httpStatus),
+               Self.shouldRetryWithoutReferer(url: resolvedURL, data: data) {
+                self.performNetworkFetch(
+                    originalURL: originalURL,
+                    resolvedURL: resolvedURL,
+                    startedAt: startedAt,
+                    includeReferer: false
+                )
+                return
+            }
+
+            let durationMs = max(0, Int((Date().timeIntervalSince(startedAt) * 1000).rounded()))
             let result: Result<ImageDataPayload, ImageDataError>
-            if let data, HTMLPayloadInspector.looksLikeHTMLPayload(data) == false {
+            if error == nil,
+               !isHTTPError,
+               let data,
+               !data.isEmpty,
+               HTMLPayloadInspector.looksLikeHTMLPayload(data) == false {
                 try? self.diskCache.store(data, for: resolvedURL)
+                ImageLoadDiagnosticsStore.shared.recordSuccess(
+                    originalURL: originalURL,
+                    resolvedURL: resolvedURL,
+                    source: .network,
+                    byteCount: data.count,
+                    mimeType: response?.mimeType,
+                    durationMs: durationMs,
+                    retriedWithoutReferer: !includeReferer
+                )
                 result = .success(ImageDataPayload(
                     data: data,
                     mimeType: response?.mimeType,
@@ -123,6 +218,20 @@ final class ImageDataLoader {
                     source: .network
                 ))
             } else {
+                let failure = ImageLoadDiagnosticsStore.classifyNetworkFailure(
+                    data: data,
+                    response: response,
+                    error: error
+                )
+                ImageLoadDiagnosticsStore.shared.recordFailure(
+                    originalURL: originalURL,
+                    resolvedURL: resolvedURL,
+                    reason: failure.reason,
+                    httpStatusCode: failure.httpStatusCode,
+                    mimeType: failure.mimeType,
+                    byteCount: failure.byteCount,
+                    durationMs: durationMs
+                )
                 result = .failure(.unavailable)
             }
 
@@ -138,8 +247,26 @@ final class ImageDataLoader {
         return diskCache.data(for: resolvedURL)
     }
 
+    func removeCachedData(for imageURL: URL) {
+        guard let resolvedURL = ImageURLResolver.resolve(imageURL) else { return }
+        diskCache.remove(for: resolvedURL)
+    }
+
     func clearCache() throws {
         try diskCache.clear()
+    }
+
+    /// 第三方外链图床返回 401/403（且非 Cloudflare JS 质询页）时，去掉站内 Referer 再试一次，兼容开启防盗链的外部图床。
+    private static func shouldRetryWithoutReferer(url: URL, data: Data?) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        let firstPartySuffixes = ["nodeseek.com", "nodeimage.com"]
+        if firstPartySuffixes.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+            return false
+        }
+        if let data, HTMLPayloadInspector.containsCloudflareChallenge(data) {
+            return false
+        }
+        return true
     }
 
     private static func decodeDataURL(_ url: URL) -> (data: Data, mimeType: String?)? {

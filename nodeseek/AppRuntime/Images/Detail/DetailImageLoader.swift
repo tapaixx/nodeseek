@@ -218,6 +218,19 @@ final class DetailImageLoader {
 
     // MARK: - Cache Management
 
+    /// 清理单张图片的缩略图、内存缓存与原图磁盘缓存，供单图手动重试或异常缓存自愈使用。
+    func evictCachedImage(for imageURL: URL) {
+        let resolvedURL = ImageURLResolver.resolve(imageURL) ?? imageURL
+        stateQueue.sync {
+            cacheGeneration &+= 1
+            inlineImageCache.removeAll()
+            animatedAssets.removeValue(forKey: resolvedURL)
+        }
+        thumbnailLoader.evictCachedThumbnail(for: imageURL)
+        imageDataLoader.removeCachedData(for: imageURL)
+        ImageLoadDiagnosticsStore.shared.clear(for: imageURL)
+    }
+
     /// 清理详情图的内存缓存和 thumbnail 磁盘缓存，不清理通用原图 data 缓存。
     func clearDetailImageCache() throws {
         stateQueue.sync {
@@ -322,9 +335,18 @@ final class DetailImageLoader {
                                        originalSize: payload.pixelSize, animationAsset: asset)
     }
 
-    private func loadOriginalDataPayload(for imageURL: URL, completion: @escaping OriginalDataCompletion) {
+    private func loadOriginalDataPayload(
+        for imageURL: URL,
+        allowDiskRecovery: Bool = true,
+        completion: @escaping OriginalDataCompletion
+    ) {
         guard let resolvedURL = ImageURLResolver.resolve(imageURL) else {
             AppLog.error(.image, "attachment URL 非法，使用兜底图 url=\(imageURL.absoluteString)")
+            ImageLoadDiagnosticsStore.shared.recordFailure(
+                originalURL: imageURL,
+                resolvedURL: nil,
+                reason: "图片 URL 非法"
+            )
             completion(DetailImageFallback.originalDataPayload(source: .network))
             return
         }
@@ -334,13 +356,28 @@ final class DetailImageLoader {
             switch result {
             case .success(let dataPayload):
                 let complete: SVGImageCompletion = { image in
-                    completion(DetailImagePayloadFactory.originalDataPayload(
+                    let payload = DetailImagePayloadFactory.originalDataPayload(
                         resolvedURL: dataPayload.resolvedURL,
                         data: dataPayload.data,
                         mimeType: dataPayload.mimeType,
                         source: DetailImagePayloadFactory.loadSource(from: dataPayload.source),
                         renderedSVGImage: image
-                    ))
+                    )
+                    if payload.isFallback {
+                        // 磁盘上若残留早期被污染的非图片响应，剔除后自动从网络重拉一次；网络返回无法解码的数据也不留盘。
+                        imageDataLoader.removeCachedData(for: imageURL)
+                        if dataPayload.source == .disk, allowDiskRecovery {
+                            loadOriginalDataPayload(for: imageURL, allowDiskRecovery: false, completion: completion)
+                            return
+                        }
+                        ImageLoadDiagnosticsStore.shared.recordDecodeFailure(
+                            originalURL: imageURL,
+                            resolvedURL: dataPayload.resolvedURL,
+                            mimeType: dataPayload.mimeType,
+                            byteCount: dataPayload.data.count
+                        )
+                    }
+                    completion(payload)
                 }
                 if ImageRenderer.shouldRenderSVG(data: dataPayload.data, mimeType: dataPayload.mimeType) {
                     loadRenderedSVG(dataPayload, generation: generation, completion: complete)

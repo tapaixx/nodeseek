@@ -97,3 +97,22 @@
 "reply-published-go-last-page" = "留言已發佈，前往末頁";
 "reply-published-go-last-page-hint" = "跳到最後一頁底部查看";
 "last-page-loading" = "正在前往末頁";
+
+"image-url-title" = "圖片原始連結與狀態";
+"image-copy-url" = "複製原始連結";
+"image-copy-diagnostics" = "複製完整診斷資訊";
+"image-inspect-url" = "查看完整連結與診斷";
+"image-reload" = "重新載入圖片";
+"image-view-large" = "查看大圖";
+"image-url-copied" = "已複製圖片原始連結";
+"image-host-prefix" = "圖床網域：";
+"image-original-url-prefix" = "原始連結：";
+"image-resolved-url-prefix" = "請求連結：";
+"image-status-prefix" = "目前狀態：";
+"image-status-loading" = "正在載入圖片…";
+"image-status-loading-elapsed" = "正在載入（已等待 %.1fs）";
+"image-status-loaded" = "已載入";
+"image-status-failed" = "圖片載入失敗";
+"image-source-cache" = "快取";
+"image-source-network" = "網路";
+"image-no-referer-fallback" = "無 Referer 相容載入";

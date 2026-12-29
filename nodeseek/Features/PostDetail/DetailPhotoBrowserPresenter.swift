@@ -211,8 +211,30 @@ final class DetailPhotoBrowserPresenter: NSObject, JXPhotoBrowserDelegate {
             return
         }
 
+        let imageURL = imageURLs[browser.pageIndex]
         let anchor = sourceRect ?? sourceView.bounds
-        let alert = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        let alert = UIAlertController(
+            title: DetailListStrings.text("image-url-title"),
+            message: DetailImageURLInspector.menuHeaderText(for: imageURL, state: .loaded),
+            preferredStyle: .actionSheet
+        )
+        alert.addAction(UIAlertAction(title: DetailListStrings.text("image-copy-url"), style: .default) { [weak self, weak browser] _ in
+            UIPasteboard.general.string = imageURL.absoluteString
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            if let self, let browser {
+                self.showMessage(DetailListStrings.text("image-url-copied"), in: browser)
+            }
+        })
+        alert.addAction(UIAlertAction(title: DetailListStrings.text("image-inspect-url"), style: .default) { [weak browser] _ in
+            guard let browser else { return }
+            DetailImageURLInspector.presentDiagnosticAlert(for: imageURL, state: .loaded, from: browser)
+        })
+        if let scheme = (ImageURLResolver.resolve(imageURL) ?? imageURL).scheme?.lowercased(),
+           ["http", "https"].contains(scheme) {
+            alert.addAction(UIAlertAction(title: DetailListStrings.text("open-in-browser"), style: .default) { _ in
+                DetailImageURLInspector.openInBrowser(imageURL)
+            })
+        }
         alert.addAction(UIAlertAction(title: NSLocalizedString("分享图片", comment: "Photo browser action"), style: .default) { [weak self, weak browser, weak sourceView] _ in
             guard let self, let browser, let sourceView else { return }
             self.shareCurrentImage(from: browser, sourceView: sourceView, sourceRect: anchor)

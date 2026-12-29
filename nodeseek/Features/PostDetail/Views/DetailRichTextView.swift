@@ -282,6 +282,7 @@ final class DetailRichTextView: DTAttributedTextContentView, DTAttributedTextCon
                 kind: imageKind
             ),
             usesDetailImageOptimization: imageKind == .normal,
+            allowsURLInspection: !isStickerAttachment,
             longImageLayoutWidth: imageKind == .normal && !isFixedQuoteImage ? maxImageWidth() : nil,
             onImageLoaded: { [weak self] loadedURL, imageSize in
                 self?.handleLoadedImage(loadedURL, imageSize: imageSize)

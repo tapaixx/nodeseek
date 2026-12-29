@@ -14,10 +14,28 @@ final class DetailImageBlockView: UIView {
     private lazy var animationBinding = DetailAnimatedImageBinding(imageView: imageView)
     private var playbackVisible = false
     private var canDisplayImage = false
+    private var loadGeneration = UUID()
+    private lazy var urlContextMenuController = DetailImageContextMenuController(
+        hostView: self,
+        urlProvider: { [weak self] in self?.imageBlock.url ?? NodeSeekSite.baseURL },
+        stateProvider: { [weak self] in self?.inspectionLoadState ?? .loading },
+        onViewLarge: { [weak self] in self?.handleTap() },
+        onReload: { [weak self] in self?.reloadImage() }
+    )
 
     var isPlayingWebP: Bool { animationBinding.isPlaying }
     var url: URL { imageBlock.url }
     var imageKind: DetailImageKind { resolvedImageKind }
+    var inspectionLoadState: DetailImageLoadInspectionState {
+        if placeholderView.hasFailed {
+            return .failed
+        }
+        return loadedImage != nil ? .loaded : .loading
+    }
+
+    func makeContextMenuForTesting() -> UIMenu {
+        urlContextMenuController.makeMenu()
+    }
 
     init(
         imageBlock: RenderedImageBlock,
@@ -85,6 +103,7 @@ final class DetailImageBlockView: UIView {
     private func configureView() {
         backgroundColor = .clear
         clipsToBounds = true
+        isUserInteractionEnabled = true
         imageView.backgroundColor = .secondarySystemBackground
         imageView.clipsToBounds = true
         imageView.isUserInteractionEnabled = true
@@ -93,21 +112,37 @@ final class DetailImageBlockView: UIView {
         addSubview(imageView)
         DetailImageDimmingView.install(on: imageView)
         addSubview(placeholderView)
+        addInteraction(UIContextMenuInteraction(delegate: urlContextMenuController))
     }
 
     private func loadImageIfNeeded() {
         guard hasStartedLoad == false, bounds.width > 0 else { return }
         hasStartedLoad = true
+        let generation = loadGeneration
         let scale = window?.windowScene?.screen.scale ?? traitCollection.displayScale
         let targetPixelWidth = max(bounds.width, DetailImageLayout.maxImageHeight) * max(scale, 1)
         ImageLoad.url(imageBlock.url)
             .toDetailInline(maxPixelWidth: targetPixelWidth, displayScale: scale)
             .loadResult { [weak self] result in
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self, self.loadGeneration == generation else { return }
                     self.applyLoadedImage(result)
                 }
             }
+    }
+
+    func reloadImage() {
+        DetailImageLoader.shared.evictCachedImage(for: imageBlock.url)
+        loadGeneration = UUID()
+        animationBinding.reset()
+        loadedImage = nil
+        originalImageSize = .zero
+        hasStartedLoad = false
+        placeholderView.showFailure(false)
+        placeholderView.isHidden = false
+        imageView.isHidden = true
+        setNeedsLayout()
+        loadImageIfNeeded()
     }
 
     func applyLoadedImage(_ result: DetailInlineImageResult) {

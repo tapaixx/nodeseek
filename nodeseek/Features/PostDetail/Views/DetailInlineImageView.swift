@@ -15,6 +15,7 @@ final class DetailInlineImageView: AnimatedImageView {
     private let displayScale: CGFloat
     private let allowsInlineAnimation: Bool
     private let usesDetailImageOptimization: Bool
+    private let allowsURLInspection: Bool
     /// 用于判断是否按长图展示；为 nil 时不做长图处理，例如表情图。
     private let longImageLayoutWidth: CGFloat?
     private let onImageLoaded: (URL, CGSize) -> Void
@@ -26,6 +27,20 @@ final class DetailInlineImageView: AnimatedImageView {
     private let placeholderView = DetailImagePlaceholderView()
     private lazy var animationBinding = DetailAnimatedImageBinding(imageView: self)
     private let diagnosticID = String(UUID().uuidString.prefix(8))
+    private lazy var urlContextMenuController = DetailImageContextMenuController(
+        hostView: self,
+        urlProvider: { [weak self] in self?.imageURL ?? NodeSeekSite.baseURL },
+        stateProvider: { [weak self] in self?.inspectionLoadState ?? .loading },
+        onViewLarge: { [weak self] in self?.handleTap() },
+        onReload: { [weak self] in self?.reloadImage() }
+    )
+
+    var inspectionLoadState: DetailImageLoadInspectionState {
+        if placeholderView.hasFailed {
+            return .failed
+        }
+        return image != nil ? .loaded : .loading
+    }
 
     init(
         frame: CGRect,
@@ -34,6 +49,7 @@ final class DetailInlineImageView: AnimatedImageView {
         displayScale: CGFloat,
         allowsInlineAnimation: Bool,
         usesDetailImageOptimization: Bool,
+        allowsURLInspection: Bool = true,
         longImageLayoutWidth: CGFloat? = nil,
         onImageLoaded: @escaping (URL, CGSize) -> Void,
         onImageFailed: @escaping (URL) -> Void = { _ in },
@@ -44,6 +60,7 @@ final class DetailInlineImageView: AnimatedImageView {
         self.displayScale = displayScale
         self.allowsInlineAnimation = allowsInlineAnimation
         self.usesDetailImageOptimization = usesDetailImageOptimization
+        self.allowsURLInspection = allowsURLInspection
         self.longImageLayoutWidth = longImageLayoutWidth
         self.onImageLoaded = onImageLoaded
         self.onImageFailed = onImageFailed
@@ -57,6 +74,9 @@ final class DetailInlineImageView: AnimatedImageView {
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
         addSubview(placeholderView)
         DetailImageDimmingView.install(on: self)
+        if allowsURLInspection {
+            addInteraction(UIContextMenuInteraction(delegate: urlContextMenuController))
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -154,6 +174,37 @@ final class DetailInlineImageView: AnimatedImageView {
         placeholderView.showFailure(true)
         placeholderView.isHidden = false
         if notify { onImageFailed(imageURL) }
+    }
+
+    func reloadImage() {
+        DetailImageLoader.shared.evictCachedImage(for: imageURL)
+        kf.cancelDownloadTask()
+        purgeFrames()
+        animationBinding.reset()
+        loadToken = nil
+        image = nil
+        originalImageSize = nil
+        placeholderView.showFailure(false)
+        placeholderView.isHidden = false
+        guard superview != nil else { return }
+        let token = UUID()
+        loadToken = token
+        if shouldUseAnimatedInlineLoader {
+            loadAnimatedImage(token: token)
+            return
+        }
+        ImageLoad.url(imageURL)
+            .toDetailInline(
+                maxPixelWidth: targetPixelWidth,
+                displayScale: displayScale,
+                allowsOptimization: usesDetailImageOptimization
+            )
+            .loadResult { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self, self.loadToken == token else { return }
+                    self.applyLoadedImage(result)
+                }
+            }
     }
 
     private func updateLongImagePreview() {
