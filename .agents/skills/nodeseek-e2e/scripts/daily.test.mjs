@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { caseTest } from './cases.mjs';
 import { agentFromWebDriverAgent } from './ios-agent.mjs';
 import { assertSidebarAccount, nativeControls, request, simctl, waitFor } from './simulator.mjs';
+import { blockSync, notificationRead, commentLikeReopen, sandboxReaction, switchAccounts, followSync, openActionPost, withSandboxFavorites, pinSync, sandboxPublishEdit, sandboxReplyJump } from './member-actions.mjs';
+import { selfMail, mailFlags } from './mail-actions.mjs';
+import { actionPostURL, assertSandboxHeader } from './action-post.mjs';
 import { prepareLogin } from './login-form.mjs';
 import { parseEnv } from 'node:util';
 
@@ -55,7 +58,8 @@ function daily(id, run, launchArgs = []) {
       }
       await run({ t, agent, ui, wda, ids, click, attr, log, start, sidebar, fixture, scroll });
     } catch (error) {
-      simctl('io', device, 'screenshot', join(out, id + '-failure.png'));
+      // 邮箱绑定页可能仍显示凭据。
+      if (!id.startsWith('mail-')) simctl('io', device, 'screenshot', join(out, id + '-failure.png'));
       throw error;
     } finally {
       await agent.destroy();
@@ -190,14 +194,18 @@ daily('inbox-reply', async ({ agent, ui, ids, click, attr, start, sidebar, t, lo
   t.diagnostic(wasUnread ? '已验证未读变已读' : '样本原本已读，仅验证跳转和已读保持');
 });
 
-daily('favorite-sync', async ({ ui, agent, fixture, start, sidebar, log, t }) => {
+daily('favorite-sync', async ctx => {
+  const { ui, agent, start, sidebar, log, t } = ctx;
+  const { id: postID } = actionPostURL();
   const button = 'post-detail-favorite';
-  const row = 'user-collection-post-' + testPost;
+  const row = 'user-collection-post-' + postID;
   const collected = async () => (await ui.element(button, '/selected')) === true;
   async function toggleAndWait(action) {
     const offset = log().length;
     await ui.tap(button);
-    await waitFor(() => log().slice(offset).includes(action + '帖子成功，postID=' + testPost), action + '请求未成功');
+    await waitFor(async () => (await ui.element('post-detail-toast-label', '/attribute/label')) === '已' + action,
+      action + '后没有出现成功提示');
+    await waitFor(() => log().slice(offset).includes(action + '帖子成功，postID=' + postID), action + '请求未成功');
   }
   async function list() {
     await start();
@@ -205,7 +213,7 @@ daily('favorite-sync', async ({ ui, agent, fixture, start, sidebar, log, t }) =>
     await ui.tap('post-list-side-menu-extension-favorites-button');
     await agent.aiWaitFor('我的收藏已加载，显示帖子列表或明确的空列表，页面没有错误。');
   }
-  await fixture(testPost);
+  await openActionPost(ctx);
   await ui.get(button);
   if (await collected()) { t.skip('固定样本原本已收藏，保留用户原有收藏'); return; }
   try {
@@ -213,17 +221,17 @@ daily('favorite-sync', async ({ ui, agent, fixture, start, sidebar, log, t }) =>
     await list();
     const offset = log().length;
     await ui.tap(row);
-    await waitFor(() => log().slice(offset).includes('帖子详情加载成功，postID=' + testPost + ','), '收藏行打开了错误的帖子');
+    await waitFor(() => log().slice(offset).includes('帖子详情加载成功，postID=' + postID + ','), '收藏行打开了错误的帖子');
     assert.equal(await collected(), true);
   } finally {
-    await fixture(testPost);
+    await openActionPost(ctx);
     if (await collected()) {
       await toggleAndWait('取消收藏');
       await waitFor(async () => !await collected(), '取消收藏未生效');
     }
     await list();
     assert.ok(!await ui.find(row), '取消后我的收藏中仍出现测试帖');
-    await fixture(testPost);
+    await openActionPost(ctx);
     assert.equal(await collected(), false, '服务器重读后收藏状态未恢复');
   }
 });
@@ -646,8 +654,15 @@ daily('textkit-guest-hidden-post', async ({ ui, ids, click, log, start, t }) => 
 const votePost = process.env.E2E_VOTE_POST || '917518';
 const voteHint = '请先登录后再投票。';
 
-async function openVoteCard({ fixture, ids, attr, scroll }, publicPost, post = votePost) {
-  await fixture(post, 1, undefined, { publicPost });
+async function openVoteCard({ start, sidebar, ui, ids, attr, scroll }, publicPost, post = votePost) {
+  assert.match(post, /^[1-9]\d*$/);
+  await start();
+  if (!publicPost) await sidebar();
+  simctl('openurl', device, 'nsconnect://post/' + post + '-1');
+  await ui.get('post-' + post);
+  if (process.env.E2E_MEMBER_USERNAME === '回风' && process.env.E2E_VOTE_SUBMIT === '1') {
+    await assertSandboxHeader(ui.session, post);
+  }
   return readVoteCard({ ids, attr, scroll });
 }
 
@@ -700,10 +715,15 @@ daily('vote-member-open', async ctx => {
 daily('vote-login-return', async ctx => {
   const { ui, ids, attr, click, wda, t } = ctx;
   const post = votePost;
-  const config = JSON.parse(readFileSync(join(process.env.HOME, '.config/nodeseek/e2e.json'), 'utf8'));
+  const configPath = process.env.E2E_CONFIG_FILE || join(process.env.HOME, '.config/nodeseek/e2e.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
   const { E2E_MEMBER_USERNAME: username, E2E_MEMBER_PASSWORD: password } =
     parseEnv(readFileSync(process.env.E2E_MEMBER_ENV_FILE || config.memberEnvFile, 'utf8'));
   assert.ok(username?.trim() && password, 'memberEnvFile 需要提供测试用户名和密码');
+  if (username === '回风' && process.env.E2E_VOTE_SUBMIT === '1') {
+    assert.ok(/^[1-9]\d*$/.test(post) && String(config.sandboxVotePostID) === post,
+      '回风真实投票仅允许配置中已核实的 sandboxVotePostID');
+  }
   const guest = await openVoteCard(ctx, true, post);
   assert.equal(guest.status, voteHint, '前置条件不满足：请用未登录的模拟器运行');
   const logPath = join(simctl('get_app_container', device, bundle, 'data'), 'Library/Caches/Logs/nodeseek.log');
@@ -908,3 +928,239 @@ daily('deeplink-user-compose', async ({ ui, start }) => {
   await ui.tap(choice);
   await ui.get('user-profile-name');
 });
+
+async function collectionFolders({ ui, agent, wda, click, start, sidebar }) {
+  const folder = 'E2E 收藏';
+  const renamed = 'E2E 教程';
+  const other = 'E2E 工具';
+  const tab = 'collection-folder-tab-0';
+  const field = 'collection-folder-name-field';
+  const directory = join(simctl('get_app_container', device, bundle, 'data'), 'Library/Application Support/CollectionFolders');
+  const backup = directory + '.before-folder-e2e';
+  function physicalTap(selector, value, type) {
+    const args = ['tap', '--udid', device, '--tap-style', 'physical', '--wait-timeout', '8', selector, value];
+    if (type) args.push('--element-type', type);
+    execFileSync('axe', args);
+  }
+  async function openCollections() {
+    await start();
+    await sidebar();
+    await ui.tap('post-list-side-menu-extension-favorites-button');
+  }
+  function accessibilityNodes() {
+    const tree = JSON.parse(execFileSync('axe', ['describe-ui', '--udid', device], { encoding: 'utf8' }));
+    const nodes = [];
+    function visit(node) {
+      nodes.push(node);
+      node.children?.forEach(visit);
+    }
+    tree.forEach(visit);
+    return nodes;
+  }
+  function rows() {
+    return accessibilityNodes().map(node => node.AXUniqueId).filter(id => id?.startsWith('user-collection-post-'));
+  }
+  async function edit() {
+    await ui.tap('collection-folder-more');
+    await ui.tap('批量编辑');
+    await ui.get('collection-batch-list');
+    assert.ok(!await ui.find('collection-folder-tab-all'));
+  }
+  async function doneManaging() {
+    physicalTap('--label', '完成', 'Button');
+    await waitFor(async () => !await ui.find('collection-folder-manager'), '管理分类未关闭');
+  }
+  async function saveName(value) {
+    await ui.element(field, '/value', { value: [...value] });
+    assert.equal(await ui.value(field), value);
+    // 叠在管理面板上的半屏在键盘弹出时会展开，等「完成」按钮位置稳定后再真触
+    let previous = null;
+    await waitFor(async () => {
+      const rect = await ui.element('collection-folder-name-save', '/rect').catch(() => null);
+      const stable = Boolean(rect && previous && rect.x === previous.x && rect.y === previous.y);
+      previous = rect;
+      return stable;
+    }, '保存按钮位置未稳定');
+    physicalTap('--id', 'collection-folder-name-save');
+    await waitFor(async () => !await ui.find(field), '保存后输入面板没有关闭');
+  }
+  async function openFolder(tabId) {
+    await openCollections();
+    await ui.tap(tabId);
+    await ui.get('collection-folder-more');
+  }
+  await start();
+  simctl('terminate', device, bundle);
+  assert.ok(!existsSync(backup), '上次分类回归的备份待恢复，已保留现场');
+  const hadLibrary = existsSync(directory);
+  if (hadLibrary) renameSync(directory, backup);
+  try {
+    await openCollections();
+    await ui.get('collection-folder-create');
+    assert.ok(!await ui.find(tab));
+    const sample = (await rows()).slice(0, 2);
+    assert.equal(sample.length, 2, '测试账号至少需要两篇可见收藏以验证多选与排序');
+    await ui.tap('collection-folder-create');
+    await saveName(folder);
+    await ui.tap('collection-folder-more');
+    await ui.tap('管理分类');
+    physicalTap('--label', folder, 'StaticText');
+    await ui.element(field, '/clear', {});
+    await saveName(renamed);
+    await doneManaging();
+    assert.equal(await ui.element(tab, '/attribute/label'), renamed);
+
+    const { width, height } = await wda('/window/size');
+    async function dragPage(from, to, expectedTab) {
+      const x = fraction => String(Math.round(width * fraction));
+      const y = String(Math.round(height * .55));
+      execFileSync('axe', ['drag', '--udid', device, '--start-x', x(from), '--end-x', x(to),
+        '--start-y', y, '--end-y', y, '--duration', '0.55', '--steps', '50', '--post-delay', '0.45']);
+      await waitFor(async () => String(await ui.element(expectedTab, '/attribute/selected')) === 'true',
+        '拖动后选中的分类不正确');
+    }
+    const all = 'collection-folder-tab-all';
+    const uncategorized = 'collection-folder-tab-uncategorized';
+    await ui.tap(all);
+    await dragPage(.62, .53, all);
+    await dragPage(.84, .16, uncategorized);
+    await dragPage(.84, .16, tab);
+    assert.deepEqual(rows(), []);
+    await dragPage(.16, .84, uncategorized);
+    await dragPage(.16, .84, all);
+
+    await ui.tap(tab);
+    const importButton = 'collection-folder-import-button';
+    const sourceCount = Number(await ui.value(uncategorized));
+    await ui.tap('collection-empty-import-button');
+    await ui.get('collection-import-list');
+    assert.equal(String(await ui.element('collection-import-confirm', '/attribute/enabled')), 'false');
+    await ui.tap(sample[0]);
+    await ui.tap('collection-import-cancel');
+    await waitFor(async () => !await ui.find('collection-import-list'), '取消后导入面板没有关闭');
+    assert.deepEqual(rows(), []);
+    await ui.tap(importButton);
+    for (const post of sample) await ui.tap(post);
+    await ui.tap('collection-import-confirm');
+    await waitFor(async () => !await ui.find('collection-import-list'), '确定后导入面板没有关闭');
+    assert.deepEqual(rows(), sample);
+    assert.equal(Number(await ui.value(tab)), sample.length);
+    assert.equal(Number(await ui.value(uncategorized)), sourceCount - sample.length);
+    await ui.tap(importButton);
+    await ui.get('collection-import-list');
+    for (const post of sample) assert.ok(!await ui.find(post));
+    await ui.tap('collection-import-cancel');
+    await ui.tap(all);
+
+    await edit();
+    for (const post of sample) await ui.tap(post);
+    await ui.get('全部收藏');
+    await ui.get('已选择 2 项');
+    assert.ok(!await ui.find('取消收藏'), '批量编辑只能移动帖子');
+    simctl('io', device, 'screenshot', join(out, 'collection-folders-batch-edit.png'));
+    await ui.tap('collection-edit-move');
+    await ui.tap('collection-folder-picker-0');
+    await ui.tap(tab);
+    await ui.get('collection-folder-sort-button');
+    const before = await rows();
+    assert.deepEqual([...before].sort(), [...sample].sort());
+    await ui.tap('collection-folder-sort-button');
+    await ui.get('拖动右侧手柄可调整顺序');
+    await ui.get('collection-edit-done');
+    const [first, second] = await Promise.all(before.map(name => ui.element(name, '/rect')));
+    // 拖动系统排序手柄，落在第二行中点下方。
+    await wda('/wda/dragfromtoforduration', {
+      fromX: first.x + first.width - 26, fromY: first.y + first.height * .5,
+      toX: second.x + second.width - 26, toY: second.y + second.height * .8, duration: .8,
+    });
+    await ui.tap('collection-edit-done');
+    const expected = [...before].reverse();
+    assert.deepEqual(await rows(), expected, '拖动后两条收藏应交换位置');
+    await openFolder(tab);
+    assert.deepEqual(await rows(), expected, '冷启动后分类或帖子顺序丢失');
+    simctl('io', device, 'screenshot', join(out, 'collection-folders-reordered.png'));
+    await agent.aiAssert('当前在收藏页顶部选中了带色点的 E2E 教程 标签，下方左侧显示 2 篇，右侧有导入图标和三条横线排序图标，列表两条不同的帖子带序号 01、02，标题完整可辨认。');
+
+    await ui.tap('collection-folder-more');
+    await ui.tap('管理分类');
+    await ui.tap('collection-folder-manager-new');
+    await saveName(other);
+    const manager = accessibilityNodes();
+    const handle = manager.find(node => node.AXLabel === '对' + other + ', 0重新排序')?.frame;
+    const target = manager.find(node => node.AXUniqueId === 'collection-folder-manager-0')?.frame;
+    assert.ok(handle && target, '管理页缺少分类排序手柄或目标分类');
+    await wda('/wda/dragfromtoforduration', {
+      fromX: handle.x + handle.width / 2, fromY: handle.y + handle.height / 2,
+      toX: handle.x + handle.width / 2, toY: target.y + target.height * .25, duration: .8,
+    });
+    await doneManaging();
+    assert.equal(await ui.element(tab, '/attribute/label'), other);
+    await ui.tap('collection-folder-tab-1');
+    assert.ok(!await ui.find('collection-folder-select-button'));
+    await edit();
+    await ui.get(renamed);
+    await ui.tap(expected[0]);
+    await ui.get(renamed);
+    await ui.get('已选择 1 项');
+    await ui.tap('collection-edit-move');
+    const firstFolder = accessibilityNodes().find(node => node.AXUniqueId === 'collection-folder-picker-0');
+    assert.ok(firstFolder && JSON.stringify(firstFolder).includes(other), '移动面板第一项应与顶部分类标签顺序一致');
+    await ui.tap('collection-folder-picker-0');
+    await ui.get(expected[1]);
+    assert.deepEqual(await rows(), [expected[1]]);
+    await openFolder(tab);
+    assert.deepEqual(await rows(), [expected[0]]);
+    await ui.tap('collection-folder-more');
+    await ui.tap('管理分类');
+    async function deleteNonempty(name) {
+      physicalTap('--label', '移除' + name + ', 1', 'Button');
+      const deleteButton = await waitFor(async () => await ui.find('Delete') || await ui.find('删除'), '分类没有显示删除按钮');
+      await click(deleteButton);
+      await ui.get('删除「' + name + '」？');
+      await ui.tap('删除');
+      await waitFor(async () => !await ui.find('删除「' + name + '」？'), '确认删除后弹框未关闭');
+    }
+    await deleteNonempty(other);
+    await deleteNonempty(renamed);
+    await doneManaging();
+    await ui.get('collection-folder-create');
+    assert.ok(!await ui.find(tab));
+    for (const post of sample) await ui.get(post);
+    await openCollections();
+    await ui.get('collection-folder-create');
+    assert.ok(!await ui.find(tab), '删除最后一个分类后冷启动仍显示分类标签');
+  } catch (error) {
+    simctl('io', device, 'screenshot', join(out, 'collection-folders-before-cleanup.png'));
+    throw error;
+  } finally {
+    // 测试目录与原分类隔离，先停止 App，再还原原始目录。
+    try { simctl('terminate', device, bundle); } catch {}
+    rmSync(directory, { recursive: true, force: true });
+    if (hadLibrary) renameSync(backup, directory);
+  }
+}
+
+const chineseLayout = ['-AppleLanguages', '(zh-Hans)', '-AppleLocale', 'zh_CN'];
+daily('collection-folders', collectionFolders, chineseLayout);
+
+// 专项操作可能改变测试账号状态或消耗鸡腿，仅按编号单跑。
+const memberActions = {
+  'follow-sync': followSync,
+  'comment-pin-sync': pinSync,
+  'mail-self-send': selfMail,
+  'mail-read-star': mailFlags,
+  'sandbox-publish-edit': sandboxPublishEdit,
+  'block-sync': blockSync,
+  'account-switch-restore': switchAccounts,
+  'notice-read-one': ctx => notificationRead(ctx, false),
+  'notice-read-all': ctx => notificationRead(ctx, true),
+  'comment-like-reopen': commentLikeReopen,
+  'sandbox-comment-like': ctx => sandboxReaction(ctx, 'like'),
+  'sandbox-comment-chicken': ctx => sandboxReaction(ctx, 'chicken'),
+  'sandbox-reply-jump': sandboxReplyJump,
+};
+if (process.env.E2E_SELECTED_CASE === 'collection-folders-sandbox') {
+  daily('collection-folders-sandbox', ctx => withSandboxFavorites(ctx, collectionFolders), chineseLayout);
+}
+const selectedAction = process.env.E2E_SELECTED_CASE;
+if (Object.hasOwn(memberActions, selectedAction)) daily(selectedAction, memberActions[selectedAction]);

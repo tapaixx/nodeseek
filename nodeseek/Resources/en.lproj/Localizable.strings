@@ -36,6 +36,7 @@
 "访问被拒绝，请在网页中确认登录或验证状态。" = "Access denied. Check your sign-in or verification status on the website.";
 "操作过于频繁，请稍后再试。" = "Too many requests. Try again later.";
 "提交超时，请刷新确认是否成功。" = "The request timed out. Refresh to check whether it went through.";
+"该帖已设为只读，无法回复。" = "This post is read-only. You can’t reply to it.";
 "操作结果未确认，请刷新查看。" = "The result could not be confirmed. Refresh to check.";
 "需要网页验证，请打开通知网页后重试" = "Web verification is required. Open the notifications page on the web and try again.";
 "标记已读失败，请稍后重试" = "Couldn't mark as read. Please try again later.";
@@ -70,6 +71,8 @@
 "发送结果未确认，请核对会话。" = "Delivery is unconfirmed. Check the conversation.";
 "仍然重试" = "Retry anyway";
 "加载更早消息" = "Load earlier messages";
+"对方未读" = "Not read yet";
+"私信显示对方未读" = "Show Unread by Recipient in Messages";
 
 /* Photo browser */
 "分享图片" = "Share Image";
@@ -123,3 +126,49 @@
 "appearance.system" = "System";
 "appearance.light" = "Light";
 "appearance.dark" = "Dark";
+
+/* Push Notification Settings */
+"push.settings.title" = "Push Notifications";
+"push.settings.steps.body" = "1. Use Telegram and bind the official Bot for notifications\n2. Enable Push Notifications in this app\n3. Self-host ns-apns by following the repository guide below";
+"push.settings.summary.notDetermined" = "Off";
+"push.settings.summary.denied" = "Disabled in System";
+"push.settings.summary.enabled" = "On";
+"push.settings.status.notDetermined" = "Not Enabled";
+"push.settings.status.denied" = "Disabled";
+"push.settings.status.authorized" = "Enabled";
+"push.settings.status.provisional" = "Provisional";
+"push.settings.status.unknown" = "Unknown";
+"push.settings.section.steps" = "Setup Steps";
+"push.settings.section.permission" = "System Permission";
+"push.settings.section.token" = "Device Token";
+"push.settings.section.nsApns" = "ns-apns";
+"push.settings.footer.permission" = "Permission is not requested when opening this page. Tap \"Enable Notifications\" to request it.";
+"push.settings.footer.token" = "Copy and paste this into Device Token on the ns-apns settings page. Re-fetch it after switching devices or reinstalling.";
+"push.settings.footer.nsApns" = "This app does not host push notifications. After deploying ns-apns, enter the token above on its settings page.";
+"push.settings.permission.status" = "Current Status";
+"push.settings.permission.enable" = "Enable Notifications";
+"push.settings.permission.enable.detail" = "Allow banners, sounds, and badges";
+"push.settings.permission.openSettings" = "Open System Settings";
+"push.settings.permission.openSettings.detail" = "Notifications are turned off. Re-enable them in System Settings.";
+"push.settings.token.current" = "Current Token";
+"push.settings.token.fetchingDetail" = "Requesting from Apple Push Service. The first time may take a moment…";
+"push.settings.token.fetchFailedFormat" = "Failed to fetch: %@";
+"push.settings.token.empty.notDetermined" = "Not available yet. Enable notifications first.";
+"push.settings.token.empty.denied" = "Notifications are disabled. Enable them in System Settings first.";
+"push.settings.token.empty.authorized" = "Notifications are enabled. Tap \"Fetch Token\" below to request one.";
+"push.settings.token.fetch" = "Fetch Token";
+"push.settings.token.fetching" = "Fetching Token…";
+"push.settings.token.fetch.detail" = "Register this device; the token will appear above.";
+"push.settings.token.fetching.detail" = "Waiting for Apple Push Service. The first time may take a moment.";
+"push.settings.token.copy" = "Copy Token";
+"push.settings.token.copy.detail" = "Copy to clipboard";
+"push.settings.token.copy.empty" = "Nothing to copy yet";
+"push.settings.toast.permissionFailedFormat" = "Notification permission request failed: %@";
+"push.settings.toast.permissionDenied" = "Notifications not enabled. You can enable them in System Settings.";
+"push.settings.toast.alreadyFetching" = "Still fetching token. Please wait…";
+"push.settings.toast.fetching" = "Fetching token. Please wait…";
+"push.settings.toast.timeout" = "No token returned yet. Check your network and try again.";
+"push.settings.toast.copied" = "Token copied. Paste it on the ns-apns settings page.";
+"push.settings.toast.fetchFailedFormat" = "Failed to fetch token: %@";
+"push.settings.toast.refreshedSame" = "Token refreshed (unchanged)";
+"push.settings.toast.updated" = "Updated to latest token";

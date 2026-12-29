@@ -64,9 +64,18 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     private var previousAppearance: DetailTextAppearance?
     private weak var highlightedFloor: DetailFloorListCell?
     private var pendingAnchorKey: String?
+    /// 后台期间列表布局可能仍停在骨架屏，滚动会越界闪退；先记下目标，回到前台再滚。
+    private var deferredScroll: (key: String, position: UICollectionView.ScrollPosition)?
     private var revealCover: UIView?
     private var revealDeadline: CFTimeInterval = 0
     private var settledChecks = 0
+    /// 停在列表底部的校准截止时间；nil 表示不在校准。
+    private var endPinDeadline: CFTimeInterval?
+    private var endPinSettledChecks = 0
+    /// 每次开始或取消贴底都递增，旧的校准回调发现代数不符就停下。
+    private var endPinGeneration = 0
+    /// 后台期间不滚动，回到前台再贴底。
+    private var deferredEndPinTimeout: TimeInterval?
     var renderer = DetailFloorRenderer()
     var headerSource: DetailFloorSource?
     private lazy var data = UICollectionViewDiffableDataSource<Int, String>(collectionView: view) { [weak self] collection, path, key in
@@ -156,7 +165,22 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     }
 
     @objc private func appWillEnterForeground() {
-        DispatchQueue.main.async { [weak self] in self?.updateAppearance() }
+        DispatchQueue.main.async { [weak self] in
+            self?.updateAppearance()
+            self?.performDeferredScroll()
+            if let timeout = self?.deferredEndPinTimeout {
+                self?.scrollToEndUntilSettled(timeout: timeout)
+            }
+        }
+    }
+
+    private func performDeferredScroll() {
+        guard let target = deferredScroll, !isAppInBackground() else { return }
+        deferredScroll = nil
+        guard let path = data.indexPath(for: target.key) else { return }
+        scroll(to: path.item, position: target.position)
+        view.layoutIfNeeded()
+        showPendingHighlight(on: view.cellForItem(at: path))
     }
 
     /// 登录状态变化后，只重配已显示的楼层来增减管理记录入口；离屏楼层下次绑定时自然更新。
@@ -229,13 +253,19 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(keys)
-        if !refresh, keys.contains("reply-pages"), data.snapshot().indexOfItem("reply-pages") != nil {
-            snapshot.reconfigureItems(["reply-pages"])
-        }
         if refresh {
             for key in keys { heights[key]?.isSettled = false }
-            let previous = Set(data.snapshot().itemIdentifiers)
-            snapshot.reconfigureItems(keys.filter(previous.contains))
+        }
+        let previous = data.snapshot()
+        // iOS 16/17 在滚动中缩短列表时，即使关闭动画，批量更新仍可能请求已移除的旧行。
+        if snapshot.numberOfItems < previous.numberOfItems {
+            data.applySnapshotUsingReloadData(snapshot) { [weak self] in self?.scheduleBatchFetchCheck() }
+            return
+        }
+        if refresh {
+            snapshot.reconfigureItems(keys.filter { previous.indexOfItem($0) != nil })
+        } else if keys.contains("reply-pages"), previous.indexOfItem("reply-pages") != nil {
+            snapshot.reconfigureItems(["reply-pages"])
         }
         data.apply(snapshot, animatingDifferences: false) { [weak self] in self?.scheduleBatchFetchCheck() }
     }
@@ -320,7 +350,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             author = header.authorName
             badges = header.authorBadgeTexts
             showsRiskWarning = page.authorRiskWarningPostID == header.postID
-            time = header.metadataText
+            time = header.metadataText.map(PostListCategory.localizingCategories(in:))
             signature = header.signatureHTML
         case .comment(let index):
             let value = page.comments[index]
@@ -424,7 +454,11 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         cell.body.onStickerSizeChange = { [weak self, weak cell] in
             guard let self, cell?.request == request else { return }
             self.cache.removeObject(forKey: key as NSString)
-            self.refresh(key)
+            // GIF 命中内存缓存时，UIKit 可能还在预取这个单元格；返回单元格后才能重配楼层。
+            DispatchQueue.main.async { [weak self, weak cell] in
+                guard cell?.request == request else { return }
+                self?.refresh(key)
+            }
         }
         if let comment {
             cell.configureAuthor(name: comment.authorName, avatarURL: comment.avatarURL, profileURL: comment.authorProfileURL) { [weak page] in page?.openUserInfo(profileURL: $0) }
@@ -822,10 +856,63 @@ private extension PostDetailCollectionList {
 }
 
 extension PostDetailCollectionList {
+    /// 当前位置离列表底部还有多远（点）。
+    var distanceToEnd: CGFloat {
+        let inset = view.adjustedContentInset
+        let endY = max(-inset.top, view.contentSize.height - view.bounds.height + inset.bottom)
+        return max(0, endY - view.contentOffset.y)
+    }
+
+    /// 滚到列表最底部，并在楼层正文、签名、图片异步撑高期间持续贴底，
+    /// 直到可见楼层高度连续稳定、超时或用户开始拖动。
+    func scrollToEndUntilSettled(timeout: TimeInterval) {
+        cancelEndPin()
+        if isAppInBackground() {
+            deferredEndPinTimeout = timeout
+            return
+        }
+        endPinDeadline = CACurrentMediaTime() + timeout
+        pinToEnd(generation: endPinGeneration)
+    }
+
+    /// 其他滚动目标（锚点、跳页、用户拖动）接管时停止贴底。
+    func cancelEndPin() {
+        endPinGeneration += 1
+        endPinDeadline = nil
+        endPinSettledChecks = 0
+        deferredEndPinTimeout = nil
+    }
+
+    private func pinToEnd(generation: Int) {
+        guard generation == endPinGeneration, let deadline = endPinDeadline else { return }
+        if isAppInBackground() {
+            let remaining = max(0.5, deadline - CACurrentMediaTime())
+            cancelEndPin()
+            deferredEndPinTimeout = remaining
+            return
+        }
+        view.layoutIfNeeded()
+        let distance = distanceToEnd
+        if distance > 0.5 {
+            view.setContentOffset(CGPoint(x: view.contentOffset.x, y: view.contentOffset.y + distance), animated: false)
+            view.layoutIfNeeded()
+        }
+        // 刚滚动过的这一帧，新露出的楼层高度还在排队回写，不计入稳定；图片尺寸回填完才算排好。
+        let floors = view.visibleCells.compactMap { $0 as? DetailFloorListCell }
+        let settled = distance <= 0.5 && !floors.isEmpty && floors.allSatisfy(\.canReuseHeight)
+        endPinSettledChecks = settled ? endPinSettledChecks + 1 : 0
+        guard endPinSettledChecks >= 2 || CACurrentMediaTime() >= deadline else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in self?.pinToEnd(generation: generation) }
+            return
+        }
+        endPinDeadline = nil
+    }
+
     func scrollToAnchor(at row: Int) {
         if !keys.indices.contains(row) { finishUserScroll() }
         guard keys.indices.contains(row) else { return }
         highlightedFloor?.clearAnchorHighlight()
+        cancelEndPin()
         pendingAnchorKey = keys[row]
         scroll(to: row, position: .top)
         view.layoutIfNeeded()
@@ -842,13 +929,21 @@ extension PostDetailCollectionList {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         pendingAnchorKey = nil
+        cancelEndPin()
+        deferredScroll = nil
         userScrollPhase = .dragging
         if retryOnNextDrag { resetPagination() }
     }
 
     func scroll(to row: Int, position: UICollectionView.ScrollPosition) {
         guard keys.indices.contains(row) else { return }
+        cancelEndPin()
         let key = keys[row]
+        if isAppInBackground() {
+            deferredScroll = (key, position)
+            return
+        }
+        deferredScroll = nil
         view.layoutIfNeeded()
         guard let path = data.indexPath(for: key),
               path.section < view.numberOfSections,

@@ -36,17 +36,17 @@ enum PostDetailActionConfirmationContext: Equatable {
         case .pinComment: return DetailListStrings.text("pin")
         case .unpinComment: return DetailListStrings.text("unpin")
         case .postLike:
-            return "点赞帖子？"
+            return AppL10n.text("点赞帖子？")
         case .commentLike:
-            return "点赞评论？"
+            return AppL10n.text("点赞评论？")
         case .postChickenLeg:
-            return "给帖子投放鸡腿？"
+            return AppL10n.text("给帖子投放鸡腿？")
         case .commentChickenLeg:
-            return "给评论投放鸡腿？"
+            return AppL10n.text("给评论投放鸡腿？")
         case .postOppose:
-            return "反对帖子？"
+            return AppL10n.text("反对帖子？")
         case .commentOppose:
-            return "反对评论？"
+            return AppL10n.text("反对评论？")
         }
     }
 
@@ -55,11 +55,11 @@ enum PostDetailActionConfirmationContext: Equatable {
         case .pinComment: return DetailListStrings.text("pin-confirm")
         case .unpinComment: return DetailListStrings.text("unpin-confirm")
         case .postLike, .commentLike:
-            return "操作成功后会标记为已点赞。"
+            return AppL10n.text("操作成功后会标记为已点赞。")
         case .postChickenLeg, .commentChickenLeg:
-            return "将投放 1 个鸡腿，成功后会标记为已投放。"
+            return AppL10n.text("将投放 1 个鸡腿，成功后会标记为已投放。")
         case .postOppose, .commentOppose:
-            return "操作成功后会标记为已反对。"
+            return AppL10n.text("操作成功后会标记为已反对。")
         }
     }
 
@@ -68,11 +68,11 @@ enum PostDetailActionConfirmationContext: Equatable {
         case .pinComment: return DetailListStrings.text("pin")
         case .unpinComment: return DetailListStrings.text("unpin")
         case .postLike, .commentLike:
-            return "确认点赞"
+            return AppL10n.text("确认点赞")
         case .postChickenLeg, .commentChickenLeg:
-            return "投放 1 个"
+            return AppL10n.text("投放 1 个")
         case .postOppose, .commentOppose:
-            return "确认反对"
+            return AppL10n.text("确认反对")
         }
     }
 }
@@ -217,6 +217,10 @@ class PostDetailViewController: UIViewController {
     let baseURL = NodeSeekSite.baseURL
     var currentPage: Int
     let initialPage: Int
+    /// 实际打开的起始页：一般等于 initialPage，记住的页不存在而退回时为第 1 页。
+    var openedPage: Int
+    /// 打开前列表给出的标题和头像；无权查看时页面只剩提示页的标题。
+    let initialHeaderContent: PostDetailHeaderContent?
     let wasOpenedFromInitialAnchor: Bool
     var currentHeaderContent: PostDetailHeaderContent?
     var authorRiskWarningPostID: String?
@@ -247,6 +251,8 @@ class PostDetailViewController: UIViewController {
     var pageIndicatorHideWorkItem: DispatchWorkItem?
     /// 跳页结果渲染后滚到目标页开头，而不是停在旧的滚动位置。
     var pendingPageJumpScroll = false
+    /// 前往末页时跳页结果渲染后停在页底，而不是页首。
+    var pendingPageJumpScrollsToEnd = false
     /// 用户在本页跳过页后，提示行改为说明当前起始页。
     var hasJumpedCommentPage = false
     var actionConfirmationPresenter: PostDetailActionConfirmationPresenter = { viewController, context, onConfirm in
@@ -285,6 +291,11 @@ class PostDetailViewController: UIViewController {
     var memberFinder: any UserSearchLoading = NodeSeekUserContentClient()
     var memberLookupTask: Task<Void, Never>?
     var imageUploadTask: Task<Void, Never>?
+    var readLaterStore: ReadLaterStore = .shared
+    var readLaterSettings: ReadLaterSettings = .shared
+    let readLaterSwipe = ReadLaterSwipeCoordinator()
+    /// 离开时是否更新稍后阅读里记住的页码：从清单打开或本次刚加入时为 true。
+    var tracksReadLaterPage = false
     let initialContentRevealTimeout: TimeInterval = 0.6
 
     private(set) lazy var collectionList = PostDetailCollectionList(page: self)
@@ -293,7 +304,7 @@ class PostDetailViewController: UIViewController {
     private(set) lazy var verticalReplyBarItem: UIBarButtonItem = {
         // 图标和标题都给：竖排用图标，溢出菜单用标题。
         let item = UIBarButtonItem(
-            title: "写评论",
+            title: AppL10n.text("写评论"),
             image: UIImage(systemName: "text.bubble"),
             primaryAction: UIAction { [weak self] _ in self?.replyButtonTapped() }
         )
@@ -302,8 +313,16 @@ class PostDetailViewController: UIViewController {
     }()
     var toastHideWorkItem: DispatchWorkItem?
     var isPageJumpToastVisible = false
+    /// 当前提示的点击操作；没有操作时提示只展示。
+    var toastAction: (() -> Void)?
+    /// 末页已在列表里时点了「前往末页」：回复后的末页刷新若晚于点击，刷新完成后再贴一次底。
+    var replyRefreshEndPinDeadline: Date?
     lazy var toastIconWidthConstraint = toastIconView.widthAnchor.constraint(equalToConstant: 18)
     lazy var toastLabelLeadingConstraint = toastLabel.leadingAnchor.constraint(equalTo: toastIconView.trailingAnchor, constant: 8)
+    lazy var toastChevronWidthConstraint = toastChevronView.widthAnchor.constraint(equalToConstant: 0)
+    lazy var toastLabelTrailingConstraint = toastLabel.trailingAnchor.constraint(equalTo: toastChevronView.leadingAnchor, constant: -2)
+    /// 可点击提示至少 44pt 高，保证点击区域。
+    lazy var toastMinimumHeightConstraint = toastContainerView.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
     let navigationAuthorTitleView = PostDetailNavigationAuthorTitleView()
     var isNavigationAuthorTitleVisible = false
 
@@ -385,7 +404,7 @@ class PostDetailViewController: UIViewController {
     let loginButton: UIButton = {
         let button = UIButton(type: .system)
         var configuration = UIButton.Configuration.filled()
-        configuration.title = "登录查看"
+        configuration.title = AppL10n.text("登录查看")
         configuration.image = UIImage(systemName: "person.crop.circle.badge.plus")
         configuration.imagePadding = 8
         configuration.baseBackgroundColor = .label
@@ -511,7 +530,7 @@ class PostDetailViewController: UIViewController {
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
         button.configuration = configuration
         button.accessibilityIdentifier = "post-detail-reply-image-upload-button"
-        button.accessibilityLabel = "上传图片"
+        button.accessibilityLabel = AppL10n.text("上传图片")
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }()
@@ -519,7 +538,7 @@ class PostDetailViewController: UIViewController {
     let inlineReplySendButton: UIButton = {
         let button = UIButton(type: .system)
         var configuration = UIButton.Configuration.filled()
-        configuration.title = "发送"
+        configuration.title = AppL10n.text("发送")
         configuration.baseForegroundColor = PostDetailReplySendButtonStyle.foregroundColor
         configuration.background.backgroundColor = PostDetailReplySendButtonStyle.backgroundColor
         configuration.background.cornerRadius = 8
@@ -533,7 +552,7 @@ class PostDetailViewController: UIViewController {
         button.layer.cornerRadius = 8
         button.clipsToBounds = true
         button.accessibilityIdentifier = "post-detail-reply-send-button"
-        button.accessibilityLabel = "发送"
+        button.accessibilityLabel = AppL10n.text("发送")
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }()
@@ -548,7 +567,7 @@ class PostDetailViewController: UIViewController {
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6)
         button.configuration = configuration
         button.accessibilityIdentifier = "post-detail-reply-sticker-button"
-        button.accessibilityLabel = "表情"
+        button.accessibilityLabel = AppL10n.text("表情")
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
     }()
@@ -607,6 +626,16 @@ class PostDetailViewController: UIViewController {
         return imageView
     }()
 
+    let toastChevronView: UIImageView = {
+        let imageView = UIImageView(image: UIImage(systemName: "chevron.forward"))
+        imageView.tintColor = .systemBackground
+        imageView.contentMode = .scaleAspectFit
+        imageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        imageView.isHidden = true
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        return imageView
+    }()
+
     let toastLabel: UILabel = {
         let label = UILabel()
         label.font = AppTypography.font(.footnote)
@@ -635,6 +664,8 @@ class PostDetailViewController: UIViewController {
         let normalizedInitialPage = max(currentPage, 1)
         self.currentPage = normalizedInitialPage
         self.initialPage = normalizedInitialPage
+        self.openedPage = normalizedInitialPage
+        self.initialHeaderContent = initialHeader
         self.pendingInitialAnchorID = initialAnchorID
         self.wasOpenedFromInitialAnchor = initialAnchorID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         self.accountRefresher = accountRefresher ?? CurrentAccountRefresher.shared
@@ -671,12 +702,14 @@ class PostDetailViewController: UIViewController {
             }
         }
         setupUI()
+        observeReadLaterBackgroundSave()
         presenter.viewDidLoad()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         syncPostContextToAssistant()
+        readLaterSwipe.attach(to: navigationController)
         if restoreReplyFocusAfterPreview {
             restoreReplyFocusAfterPreview = false
             if !replyEditorContainer.isHidden { replyTextView.becomeFirstResponder() }
@@ -685,6 +718,8 @@ class PostDetailViewController: UIViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        saveReadLaterPage()
+        beginReadLaterSwipeIfNeeded()
         cancelPendingReplyStickers()
         loginCheckTask?.cancel()
         loginCheckTask = nil
@@ -692,6 +727,11 @@ class PostDetailViewController: UIViewController {
         if isMovingFromParent || isBeingDismissed {
             clearPostContextFromAssistant()
         }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        readLaterSwipe.detach()
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -741,19 +781,19 @@ class PostDetailViewController: UIViewController {
 
         var moreButton: UIBarButtonItem?
         let refreshAction = UIAction(
-            title: "刷新",
+            title: AppL10n.text("刷新"),
             image: UIImage(systemName: "arrow.clockwise")
         ) { [weak self] _ in
             self?.refreshTapped()
         }
         let shareAction = UIAction(
-            title: "分享",
+            title: AppL10n.text("分享"),
             image: UIImage(systemName: "square.and.arrow.up")
         ) { [weak self] _ in
             self?.shareCurrentPost(sourceItem: moreButton)
         }
         let copyLinkAction = UIAction(
-            title: "复制链接",
+            title: AppL10n.text("复制链接"),
             image: UIImage(systemName: "link")
         ) { [weak self] _ in
             self?.copyCurrentPostLink()
@@ -766,7 +806,7 @@ class PostDetailViewController: UIViewController {
                 return
             }
             completion([
-                UIAction(title: "编辑帖子", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+                UIAction(title: AppL10n.text("编辑帖子"), image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
                     self?.presenter.didTapEditPost()
                 }
             ])
@@ -774,9 +814,9 @@ class PostDetailViewController: UIViewController {
 
         moreButton = UIBarButtonItem(
             image: UIImage(systemName: "ellipsis.circle"),
-            menu: UIMenu(children: [editAction, refreshAction, copyLinkAction, shareAction, browserAction])
+            menu: UIMenu(children: [editAction, makeReadLaterMenuElement(), refreshAction, copyLinkAction, shareAction, browserAction])
         )
-        moreButton?.accessibilityLabel = "更多"
+        moreButton?.accessibilityLabel = AppL10n.text("更多")
 
         let assistant = UIBarButtonItem(image: UIImage(systemName: "sparkles"), primaryAction: UIAction { [weak self] _ in
             self?.openPostAssistant()
@@ -811,6 +851,8 @@ class PostDetailViewController: UIViewController {
         view.addSubview(loginButton)
         toastContainerView.addSubview(toastIconView)
         toastContainerView.addSubview(toastLabel)
+        toastContainerView.addSubview(toastChevronView)
+        toastContainerView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(toastTapped)))
         view.addSubview(toastContainerView)
         configureDismissKeyboardGesture()
         configureReplyEditor()
@@ -834,6 +876,10 @@ class PostDetailViewController: UIViewController {
         replyContextScrollBottomConstraint.priority = UILayoutPriority(999)
         self.replyContextBarHeightConstraint = replyContextBarHeightConstraint
         // 空间不足时先压缩正文，极矮布局再压缩表情面板和引用栏。
+        // 提示高度默认贴合文字；可点击时被最小高度撑高，文字居中。
+        let toastLabelTopConstraint = toastLabel.topAnchor.constraint(equalTo: toastContainerView.topAnchor, constant: 10)
+        toastLabelTopConstraint.priority = .defaultHigh
+        toastLabelTopConstraint.isActive = true
         replyTextHeight.priority = .defaultHigh
         replyStickerPickerHeightConstraint.priority = UILayoutPriority(990)
         replyContextBarHeightConstraint.priority = UILayoutPriority(991)
@@ -851,9 +897,10 @@ class PostDetailViewController: UIViewController {
             loginButton.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             loginButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -18),
 
-            toastContainerView.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            toastContainerView.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
-            toastContainerView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            // 左右贴安全区：iPhone Duo 竖栏在侧边时，提示和箭头不能被侧栏挡住。
+            toastContainerView.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            toastContainerView.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            toastContainerView.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
             toastContainerView.bottomAnchor.constraint(equalTo: replyBarView.topAnchor, constant: -12),
 
             toastIconView.leadingAnchor.constraint(equalTo: toastContainerView.leadingAnchor, constant: 12),
@@ -862,9 +909,14 @@ class PostDetailViewController: UIViewController {
             toastIconView.heightAnchor.constraint(equalToConstant: 18),
 
             toastLabelLeadingConstraint,
-            toastLabel.trailingAnchor.constraint(equalTo: toastContainerView.trailingAnchor, constant: -14),
-            toastLabel.topAnchor.constraint(equalTo: toastContainerView.topAnchor, constant: 10),
-            toastLabel.bottomAnchor.constraint(equalTo: toastContainerView.bottomAnchor, constant: -10),
+            toastLabelTrailingConstraint,
+            toastLabel.topAnchor.constraint(greaterThanOrEqualTo: toastContainerView.topAnchor, constant: 10),
+            toastLabel.bottomAnchor.constraint(lessThanOrEqualTo: toastContainerView.bottomAnchor, constant: -10),
+            toastLabel.centerYAnchor.constraint(equalTo: toastContainerView.centerYAnchor),
+
+            toastChevronWidthConstraint,
+            toastChevronView.trailingAnchor.constraint(equalTo: toastContainerView.trailingAnchor, constant: -12),
+            toastChevronView.centerYAnchor.constraint(equalTo: toastContainerView.centerYAnchor),
 
             replyBarView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: Layout.replyBarHorizontalInset),
             replyBarView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -Layout.replyBarHorizontalInset),
@@ -992,6 +1044,8 @@ class PostDetailViewController: UIViewController {
 
     func configureReplyEditor() {
         configureReplyBar()
+        // 提示放在评论栏和渐隐遮罩之上，避免底边被遮罩盖住；仍在编辑器遮罩之下。
+        view.insertSubview(toastContainerView, aboveSubview: replyBarView)
         replyTextView.delegate = self
         replyEditorBackdrop.addTarget(self, action: #selector(dismissReplyEditor), for: .touchUpInside)
         view.addSubview(replyEditorBackdrop)

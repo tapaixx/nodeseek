@@ -5,18 +5,51 @@ nonisolated struct ProbeSnapshot: Codable, Equatable, Sendable {
     var nodes: [ProbeNode]
     var statuses: [String: ProbeStatus]
     var fetchedAt: Date
+    var configurationID: UUID?
+    var requestedAt: Date?
+    var nezhaCatalog: NezhaCatalog?
+    /// nil 表示未取得清单，只有明确的空数组才清除旧清单。
+    var pingTasks: [ProbeAdapterEngine.PingTask]? = nil
+
+    /// 面板展示可见节点的最近采样。缓存的复用和过期仍按请求成功时间判断。
+    func updatedAt(in entries: [ProbeListEntry]) -> Date {
+        entries.compactMap { $0.server.status?.sampledAt }.max() ?? fetchedAt
+    }
+
+    /// 小组件只刷新状态。沿用上次的任务归属、类型和顺序，不沿用旧读数。
+    mutating func inheritPingTasks(_ tasks: [ProbeAdapterEngine.PingTask]) {
+        pingTasks = tasks
+        guard !tasks.isEmpty else { return }
+        for id in statuses.keys {
+            let samples = statuses[id]?.latencies ?? []
+            let byID = Dictionary(uniqueKeysWithValues: samples.map { ($0.id, $0) })
+            var readings = tasks.compactMap { task -> ProbeLatency? in
+                guard task.clients.contains(id) || byID[task.id] != nil else { return nil }
+                return task.latency(sample: byID[task.id])
+            }
+            let known = Set(readings.map(\.id))
+            readings += samples.filter { !known.contains($0.id) }
+            statuses[id]?.latencies = readings.isEmpty ? nil : readings
+        }
+    }
 }
 
 /// 列表里的一台服务器，带上所属探针和显示名称。
 nonisolated struct ProbeListEntry: Equatable, Sendable {
     let instanceID: UUID
     let instanceName: String
-    let server: ProbeServer
+    var server: ProbeServer
     let displayName: String
     /// 数据来自缓存且已过期，或最近一次请求失败。
     let isStale: Bool
     /// 在面板（含用户拖动排序）中的位置，用于“面板顺序”排序。
     let panelIndex: Int
+    var fetchedAt: Date? = nil
+    /// 哪吒由客户端按时间推断在线状态，过期后只能展示历史读数。
+    var isSampleOnly = false
+    var countedAvailability: ProbeAvailability { isSampleOnly ? .unknown : server.availability }
+
+    var updatedAt: Date? { server.status?.sampledAt ?? fetchedAt }
 
     var id: String { "\(instanceID.uuidString)/\(server.node.id)" }
 
@@ -26,6 +59,48 @@ nonisolated struct ProbeListEntry: Equatable, Sendable {
     }
 
     var isAlerting: Bool { (alertPercent ?? 0) >= ProbeUsageLevel.warningThreshold }
+}
+
+/// 探针卡片和桌面小组件共用。每项只统计实际拿到该指标的在线节点。
+nonisolated struct ProbeResourceAverages {
+    let cpu: Double?
+    let memory: Double?
+    let disk: Double?
+
+    init(entries: [ProbeListEntry]) {
+        let live = entries.filter { !$0.isStale && $0.server.availability == .online }
+            .compactMap { $0.server.status?.metrics }
+        func average(_ values: [Double]) -> Double? {
+            values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
+        }
+        cpu = average(live.compactMap(\.cpuPercent))
+        memory = average(live.compactMap(\.memPercent))
+        disk = average(live.compactMap(\.diskPercent))
+    }
+}
+
+nonisolated enum ProbeResourceSpotlight {
+    case offline(ProbeListEntry, count: Int)
+    case busiest(ProbeListEntry, metric: String, percent: Double)
+
+    static func pick(from entries: [ProbeListEntry]) -> Self? {
+        let offline = entries.filter { !$0.isStale && $0.server.availability == .offline }
+        // 多台离线时优先显示最近上报过的那台。
+        if let latest = offline.max(by: { ($0.server.status?.sampledAt ?? .distantPast) < ($1.server.status?.sampledAt ?? .distantPast) }) {
+            return .offline(latest, count: offline.count)
+        }
+        var best: (entry: ProbeListEntry, metric: String, percent: Double)?
+        for entry in entries where !entry.isStale && entry.server.availability == .online {
+            guard let metrics = entry.server.status?.metrics else { continue }
+            // 指标名是原文键，由 App 和小组件各自翻译
+            let values = [("CPU", metrics.cpuPercent), ("内存", metrics.memPercent), ("硬盘", metrics.diskPercent)]
+            for case let (name, value?) in values where value > (best?.percent ?? -1) {
+                best = (entry, name, value)
+            }
+        }
+        guard let best else { return nil }
+        return .busiest(best.entry, metric: best.metric, percent: best.percent)
+    }
 }
 
 nonisolated enum ProbeUsageLevel: Equatable, Sendable {
@@ -45,9 +120,9 @@ nonisolated enum ProbeListFilter: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .all: return "全部"
-        case .offline: return "离线"
-        case .alert: return "告警"
+        case .all: return AppL10n.text("全部")
+        case .offline: return AppL10n.text("离线")
+        case .alert: return AppL10n.text("告警")
         }
     }
 }
@@ -57,12 +132,12 @@ nonisolated enum ProbeListSort: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .problemsFirst: return "异常优先"
-        case .expiry: return "到期时间从近到远"
-        case .cpu: return "CPU 从高到低"
-        case .memory: return "内存从高到低"
-        case .network: return "网速从高到低"
-        case .name: return "名称"
+        case .problemsFirst: return AppL10n.text("异常优先")
+        case .expiry: return AppL10n.text("到期时间从近到远")
+        case .cpu: return AppL10n.text("CPU 从高到低")
+        case .memory: return AppL10n.text("内存从高到低")
+        case .network: return AppL10n.text("网速从高到低")
+        case .name: return AppL10n.text("名称")
         }
     }
 }
@@ -72,14 +147,15 @@ nonisolated struct ProbeListSection: Equatable, Sendable {
     let title: String
     let entries: [ProbeListEntry]
 
-    var onlineCount: Int { entries.filter { $0.server.availability == .online }.count }
-    var offlineCount: Int { entries.filter { $0.server.availability == .offline }.count }
+    var onlineCount: Int { entries.filter { $0.countedAvailability == .online }.count }
+    var offlineCount: Int { entries.filter { $0.countedAvailability == .offline }.count }
     var alertCount: Int { entries.filter(\.isAlerting).count }
 }
 
 nonisolated struct ProbeListSummary: Equatable, Sendable {
     var total = 0
     var online = 0
+    var isSampleOnly = false
     var offline = 0
     var alerts = 0
     var netInRate: Int64 = 0
@@ -87,8 +163,9 @@ nonisolated struct ProbeListSummary: Equatable, Sendable {
 
     init(entries: [ProbeListEntry]) {
         total = entries.count
+        isSampleOnly = !entries.isEmpty && entries.allSatisfy(\.isSampleOnly)
         for entry in entries {
-            switch entry.server.availability {
+            switch entry.countedAvailability {
             case .online:
                 online += 1
                 // 过期数据不计入实时网速。
@@ -119,7 +196,7 @@ nonisolated enum ProbeServerList {
         var matched = entries.filter { entry in
             switch filter {
             case .all: return true
-            case .offline: return entry.server.availability == .offline
+            case .offline: return entry.countedAvailability == .offline
             case .alert: return entry.isAlerting
             }
         }
@@ -141,7 +218,7 @@ nonisolated enum ProbeServerList {
             return lhs.panelIndex < rhs.panelIndex
         }
         if filter != .all || !keyword.isEmpty {
-            let title = keyword.isEmpty ? filter.title : "搜索结果"
+            let title = keyword.isEmpty ? filter.title : AppL10n.text("搜索结果")
             return sorted.isEmpty ? [] : [ProbeListSection(id: "result", title: title, entries: sorted)]
         }
         // 先按探针，再按面板里的分组；分组顺序取组内第一台服务器的位置，保证异常组排在前面。
@@ -173,7 +250,7 @@ nonisolated enum ProbeServerList {
         switch sort {
         case .problemsFirst:
             let rank: Double
-            switch entry.server.availability {
+            switch entry.countedAvailability {
             case .offline: rank = 0
             case .online: rank = entry.isAlerting ? 1 : 3
             case .unknown: rank = 2
@@ -237,9 +314,9 @@ nonisolated enum ProbeFormat {
     static func relative(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return "—" }
         let seconds = max(0, now.timeIntervalSince(date))
-        if seconds < 60 { return "刚刚" }
-        if seconds < 3600 { return "\(Int(seconds / 60)) 分钟前" }
-        if seconds < 86_400 { return "\(Int(seconds / 3600)) 小时前" }
-        return "\(Int(seconds / 86_400)) 天前"
+        if seconds < 60 { return AppL10n.text("刚刚") }
+        if seconds < 3600 { return AppL10n.format("%@ 分钟前", Int(seconds / 60)) }
+        if seconds < 86_400 { return AppL10n.format("%@ 小时前", Int(seconds / 3600)) }
+        return AppL10n.format("%@ 天前", Int(seconds / 86_400))
     }
 }

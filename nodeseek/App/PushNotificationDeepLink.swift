@@ -130,7 +130,7 @@ enum NotificationRouteViewController {
             )
             return detail
         case .checkin:
-            return UserInfoWebViewController(profileURL: NodeSeekSite.boardURL, title: "签到")
+            return UserInfoWebViewController(profileURL: NodeSeekSite.boardURL, title: AppL10n.text("签到"))
         case let .webPage(url, title):
             return UserProfileRouter.makeViewController(profileURL: url, title: title)
         case let .directMessage(peerID, name):

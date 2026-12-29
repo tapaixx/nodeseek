@@ -76,6 +76,7 @@
 - 推荐格式：`type(scope): 中文摘要`，例如 `fix(detail): 降低详情页回帖按钮视觉权重`。
 - 常用 `type`：`feat`、`fix`、`ui`、`test`、`build`、`ci`、`docs`、`refactor`、`chore`。
 - 中文摘要写具体行为或结果，避免 `更新`、`修复问题`、`杂项改动` 这类模糊描述。
+- 修复 Firebase Crashlytics 问题时，在提交正文末尾按 `Crashlytics-Issue: <完整 Issue ID>` 逐行列出本次修复涉及的问题，合并提交时保留全部关联行。历史排查和 Firebase 备注回填见 [NodeSeek Crashlytics 技能](.agents/skills/nodeseek-crashlytics/SKILL.md#追踪修复记录)。
 - 一次提交只表达一个主要改动；跨 UI、发布流程、测试的无关改动不要混在同一条 commit 里。
 
 ## 8. 自检要求

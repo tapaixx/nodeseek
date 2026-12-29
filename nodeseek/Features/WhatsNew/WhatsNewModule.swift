@@ -23,6 +23,72 @@ enum WhatsNewModule {
     /// ])
     /// ```
     static let catalog: [WhatsNew] = [
+        release("1.12.0", features: [
+            feature(
+                systemName: "bookmark.fill",
+                tint: .systemOrange,
+                title: localized("readLater.title"),
+                subtitle: localized("readLater.subtitle")
+            ),
+            feature(
+                systemName: "server.rack",
+                tint: .systemBlue,
+                title: localized("nezha.title"),
+                subtitle: localized("nezha.subtitle")
+            ),
+            feature(
+                systemName: "speedometer",
+                tint: .systemPurple,
+                title: localized("probeWidgetLatency.title"),
+                subtitle: localized("probeWidgetLatency.subtitle")
+            )
+        ]),
+        release("1.11.0", features: [
+            feature(
+                systemName: "globe",
+                tint: .systemBlue,
+                title: localized("languageSwitch.title"),
+                subtitle: localized("languageSwitch.subtitle")
+            ),
+            feature(
+                systemName: "dock.arrow.down.rectangle",
+                tint: .systemOrange,
+                title: localized("tabBarMinimize.title"),
+                subtitle: localized("tabBarMinimize.subtitle")
+            ),
+            feature(
+                systemName: "gearshape.fill",
+                tint: .systemIndigo,
+                title: localized("settingsRegroup.title"),
+                subtitle: localized("settingsRegroup.subtitle")
+            )
+        ]),
+        release("1.9.0", features: [
+            feature(
+                systemName: "face.smiling.fill",
+                tint: .systemOrange,
+                title: localized("dmEmoji.title"),
+                subtitle: localized("dmEmoji.subtitle")
+            ),
+            feature(
+                systemName: "envelope.badge.fill",
+                tint: .systemBlue,
+                title: localized("peerUnread.title"),
+                subtitle: localized("peerUnread.subtitle")
+            ),
+            feature(
+                systemName: "chart.pie.fill",
+                tint: .systemIndigo,
+                title: localized("resourceRingWidget.title"),
+                subtitle: localized("resourceRingWidget.subtitle")
+            ),
+            feature(
+                systemName: "photo.fill",
+                tint: .systemPink,
+                title: localized("svgEngine.title"),
+                subtitle: localized("svgEngine.subtitle")
+            )
+        ]),
         release("1.8.0", features: [
             feature(
                 systemName: "flame.fill",
@@ -105,112 +171,112 @@ enum WhatsNewModule {
             feature(
                 systemName: "envelope.fill",
                 tint: .systemBlue,
-                title: "邮箱收发",
-                subtitle: "接入 seek.li，收信写信和看附件"
+                title: localized("邮箱收发"),
+                subtitle: localized("接入 seek.li，收信写信和看附件")
             ),
             feature(
                 systemName: "key.fill",
                 tint: .systemOrange,
-                title: "一键复制验证码",
-                subtitle: "列表直接复制，等待新邮件自动刷新"
+                title: localized("一键复制验证码"),
+                subtitle: localized("列表直接复制，等待新邮件自动刷新")
             ),
             feature(
                 systemName: "tray.2.fill",
                 tint: .systemIndigo,
-                title: "多邮箱切换",
-                subtitle: "标签显示未读数，长按复制邮箱地址"
+                title: localized("多邮箱切换"),
+                subtitle: localized("标签显示未读数，长按复制邮箱地址")
             )
         ]),
         release("1.3.0", features: [
             feature(
                 systemName: "server.rack",
                 tint: .systemBlue,
-                title: "服务器探针",
-                subtitle: "多 Tab 去「我的」，侧栏点探针"
+                title: localized("服务器探针"),
+                subtitle: localized("多 Tab 去「我的」，侧栏点探针")
             ),
             feature(
                 systemName: "apps.iphone",
                 tint: .systemPink,
-                title: "桌面小组件",
-                subtitle: "桌面瞄一眼，就知道哪台小鸡掉线了"
+                title: localized("桌面小组件"),
+                subtitle: localized("桌面瞄一眼，就知道哪台小鸡掉线了")
             )
         ]),
         release("1.2.0", features: [
             feature(
                 systemName: "square.grid.2x2.fill",
                 tint: .systemBlue,
-                title: "多 Tab 模式",
-                subtitle: "首页、通知、我的在底部一点即达"
+                title: localized("多 Tab 模式"),
+                subtitle: localized("首页、通知、我的在底部一点即达")
             ),
             feature(
                 systemName: "slider.horizontal.3",
                 tint: .systemOrange,
-                title: "自定义底部栏",
-                subtitle: "最近浏览、我的帖子等可放到底部"
+                title: localized("自定义底部栏"),
+                subtitle: localized("最近浏览、我的帖子等可放到底部")
             ),
             feature(
                 systemName: "person.crop.circle.fill",
                 tint: .systemIndigo,
-                title: "全新我的页",
-                subtitle: "等级、鸡腿和升级进度一目了然"
+                title: localized("全新我的页"),
+                subtitle: localized("等级、鸡腿和升级进度一目了然")
             ),
             feature(
                 systemName: "magnifyingglass.circle.fill",
                 tint: .systemTeal,
-                title: "搜一搜升级",
-                subtitle: "帖子、用户、谷歌一处切换"
+                title: localized("搜一搜升级"),
+                subtitle: localized("帖子、用户、谷歌一处切换")
             )
         ]),
         release("1.1.0", features: [
             feature(
                 systemName: "person.crop.circle.fill",
                 tint: .systemBlue,
-                title: "原生个人页",
-                subtitle: "资料、今日进度和自述一屏看全"
+                title: localized("原生个人页"),
+                subtitle: localized("资料、今日进度和自述一屏看全")
             ),
             feature(
                 systemName: "star.fill",
                 tint: .systemOrange,
-                title: "星辰与鸡腿",
-                subtitle: "余额和每笔变动原生展示"
+                title: localized("星辰与鸡腿"),
+                subtitle: localized("余额和每笔变动原生展示")
             ),
             feature(
                 systemName: "person.2.fill",
                 tint: .systemIndigo,
-                title: "关注与粉丝",
-                subtitle: "名单原生展示，左右滑动切换"
+                title: localized("关注与粉丝"),
+                subtitle: localized("名单原生展示，左右滑动切换")
             ),
             feature(
                 systemName: "photo.fill",
                 tint: .systemPink,
-                title: "看大图",
-                subtitle: "从原图位置放大打开、缩回关闭"
+                title: localized("看大图"),
+                subtitle: localized("从原图位置放大打开、缩回关闭")
             )
         ]),
         release("1.0.11", features: [
             feature(
                 systemName: "square.and.pencil",
                 tint: .systemBlue,
-                title: "原生发帖",
-                subtitle: "草稿自动保存，支持格式、插图和预览"
+                title: localized("原生发帖"),
+                subtitle: localized("草稿自动保存，支持格式、插图和预览")
             ),
             feature(
                 systemName: "pencil.circle.fill",
                 tint: .systemOrange,
-                title: "编辑帖子",
-                subtitle: "自己的帖子和评论可以直接修改"
+                title: localized("编辑帖子"),
+                subtitle: localized("自己的帖子和评论可以直接修改")
             ),
             feature(
                 systemName: "person.crop.circle.fill.badge.checkmark",
                 tint: .systemIndigo,
-                title: "只看楼主",
-                subtitle: "长按菜单可只看楼主或某人的回复"
+                title: localized("只看楼主"),
+                subtitle: localized("长按菜单可只看楼主或某人的回复")
             ),
             feature(
                 systemName: "moon.fill",
                 tint: .systemPurple,
-                title: "图片变暗",
-                subtitle: "深色模式下图片可调暗，分三档"
+                title: localized("图片变暗"),
+                subtitle: localized("深色模式下图片可调暗，分三档")
             )
         ])
     ]
@@ -247,6 +313,16 @@ enum WhatsNewModule {
               let whatsNew = whatsNewToPresent(versionStore: versionStore),
               let viewController = WhatsNewViewController(whatsNew: whatsNew, versionStore: versionStore) else { return }
         presenter.present(viewController, animated: true)
+    }
+
+    /// 首次安装先看布局选择页，当前版本的介绍对新用户没有意义，记为已看过，避免下次启动再弹。
+    static func markCurrentReleasePresented(
+        currentVersion: WhatsNew.Version = .current(),
+        versionStore: WriteableWhatsNewVersionStore = UserDefaultsWhatsNewVersionStore(),
+        catalog: [WhatsNew] = catalog
+    ) {
+        guard let whatsNew = latestRelease(upTo: currentVersion, in: catalog) else { return }
+        versionStore.save(presentedVersion: whatsNew.version)
     }
 
     /// 设置页手动查看，不受是否已展示限制。

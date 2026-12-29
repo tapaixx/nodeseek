@@ -18,7 +18,7 @@ enum UserProfileRouter {
     }
 
     @MainActor
-    static func makeViewController(profileURL: URL, title: String = "用户主页") -> UIViewController {
+    static func makeViewController(profileURL: URL, title: String = AppL10n.text("用户主页")) -> UIViewController {
         if let route = NodeSeekMessageRoute(url: profileURL) {
             return MessageConversationViewController(participantID: route.participantID)
         }

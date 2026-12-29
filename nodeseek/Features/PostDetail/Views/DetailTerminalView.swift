@@ -25,15 +25,15 @@ final class DetailTerminalView: UIView {
         DetailImageDimmingView.install(on: imageView)
         imageView.accessibilityIdentifier = "detail-terminal-image"
         openButton.accessibilityIdentifier = "detail-terminal-open-report"
-        openButton.accessibilityLabel = "放大图片"
+        openButton.accessibilityLabel = AppL10n.text("放大图片")
         openButton.isEnabled = false
         openButton.addTarget(self, action: #selector(openReport), for: .touchUpInside)
         statusLabel.font = AppTypography.font(.caption1)
         statusLabel.textColor = .secondaryLabel
         statusLabel.numberOfLines = 2
         statusLabel.isAccessibilityElement = false
-        statusLabel.text = "正在生成报告图片…"
-        retryButton.setTitle("重试", for: .normal)
+        statusLabel.text = AppL10n.text("正在生成报告图片…")
+        retryButton.setTitle(AppL10n.text("重试"), for: .normal)
         retryButton.isHidden = true
         retryButton.addTarget(self, action: #selector(retry), for: .touchUpInside)
         [imageView, statusLabel, spinner, openButton, retryButton].forEach(addSubview)
@@ -57,6 +57,14 @@ final class DetailTerminalView: UIView {
         else { startIfNeeded() }
     }
 
+    static func previewPixelSide(for page: TerminalSnapshot.Page, pixelWidth: CGFloat) -> Int {
+        // ImageIO 按最长边采样。先保证长报告的文字有足够的横向像素，再用总像素限制解码开销。
+        let aspect = max(1, page.height / page.width)
+        let requestedSide = ceil(max(640, pixelWidth) * aspect)
+        let budgetSide = floor(sqrt(6_000_000 * aspect))
+        return Int(min(requestedSide, budgetSide, max(page.width, page.height)))
+    }
+
     private func startIfNeeded() {
         guard window != nil, bounds.width > 0, task == nil, snapshot == nil, !failed else { return }
         spinner.startAnimating()
@@ -66,9 +74,9 @@ final class DetailTerminalView: UIView {
                 let result = try await TerminalSnapshotRenderer.shared.render(terminal, in: host)
                 try Task.checkCancellation()
                 guard let first = result.pages.first else { return }
-                let previewWidth = max(host.bounds.width * host.traitCollection.displayScale, 640)
-                let previewLongestSide = min(2048, previewWidth * max(1, first.height / first.width))
-                let image = try await TerminalThumbnailCache.shared.thumbnail(for: first.url, maxPixelSize: Int(previewLongestSide))
+                let pixelWidth = host.bounds.width * host.traitCollection.displayScale
+                let side = Self.previewPixelSide(for: first, pixelWidth: pixelWidth)
+                let image = try await TerminalThumbnailCache.shared.thumbnail(for: first.url, maxPixelSize: side)
                 try Task.checkCancellation()
                 host.snapshot = result
                 host.imageView.image = UIImage(cgImage: image)
@@ -93,7 +101,7 @@ final class DetailTerminalView: UIView {
     @objc private func retry() {
         failed = false
         retryButton.isHidden = true
-        statusLabel.text = "正在生成报告图片…"
+        statusLabel.text = AppL10n.text("正在生成报告图片…")
         startIfNeeded()
     }
 

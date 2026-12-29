@@ -114,7 +114,7 @@ private final class ProbeNetworkURLProtocol: URLProtocol, @unchecked Sendable {
 @MainActor
 private final class ProbeNetworkPreviewService: ProbeFetching {
     func testConnection(baseURL: URL, adapterID: String, apiKey: String?) async throws -> ProbeConnectionInfo { ProbeConnectionInfo(version: nil, nodes: []) }
-    func snapshot(for instance: ProbeInstance, reloadNodes: Bool) async throws -> ProbeSnapshot {
+    func snapshot(for instance: ProbeInstance, reloadNodes: Bool, includePingTasks: Bool) async throws -> ProbeSnapshot {
         ProbeSnapshot(nodes: [ProbeNode(id: "1", name: "洛杉矶 · VPS", cpuCores: 2, weight: 0)], statuses: ["1": ProbeStatus(nodeID: "1", online: true, sampledAt: Date(), metrics: ProbeMetrics(cpuPercent: 12))], fetchedAt: Date())
     }
     func history(for instance: ProbeInstance, nodeID: String, hours: Int) async throws -> [ProbeHistoryPoint] { [] }

@@ -105,7 +105,7 @@ nonisolated struct DTCoreTextHTMLContentRenderer {
         pattern: #"^\s*(?:<br\s*/?>)+"#,
         options: [.caseInsensitive]
     )
-    static let unsupportedXtermContentNotice = "不支持显示此内容，请前往网页查看。"
+    static let unsupportedXtermContentNotice = AppL10n.text("不支持显示此内容，请前往网页查看。")
     static let unsupportedContentClassName = "nodeseek-unsupported-content"
     static let listMarkerRegex = try! NSRegularExpression(
         pattern: "\\t((?:\\d+[.)])|[•◦▪])\\t",
@@ -149,6 +149,7 @@ nonisolated struct DTCoreTextHTMLContentRenderer {
 
     func render(fragment: String, baseURL: URL, maxImageWidth: CGFloat) -> [RenderedContentBlock] {
         guard fragment.isEmpty == false else { return [] }
+        let fragment = MarkdownNesting.flatteningHTML(fragment)
 
         if let tabs = renderMagicTabs(in: fragment, baseURL: baseURL, maxImageWidth: maxImageWidth) {
             return tabs

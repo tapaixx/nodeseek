@@ -216,7 +216,7 @@ final class SeekMailCell: UITableViewCell {
                      mail.hasAttachments ? SeekMailL10n.text("有附件") : nil, timeLabel.text]
         if let code { parts.append(SeekMailL10n.format("验证码 %@", code)) }
         if !classificationLabel.isHidden { parts.append(classificationLabel.accessibilityLabel) }
-        accessibilityLabel = parts.compactMap { $0 }.joined(separator: "，")
+        accessibilityLabel = parts.compactMap { $0 }.joined(separator: AppL10n.text("，"))
     }
 }
 

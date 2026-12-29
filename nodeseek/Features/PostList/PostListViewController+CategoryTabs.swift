@@ -35,7 +35,7 @@ extension PostListViewController {
         button.layer.cornerRadius = 0
         button.layer.borderWidth = 0
         button.accessibilityIdentifier = "post-list-category-edit-button"
-        button.accessibilityLabel = "编辑首页分类"
+        button.accessibilityLabel = AppL10n.text("编辑首页分类")
         button.configurationUpdateHandler = { updateButton in
             updateButton.alpha = updateButton.isHighlighted ? 0.72 : 1.0
         }
@@ -49,7 +49,7 @@ extension PostListViewController {
             guard let self, let category = categories.first(where: { $0.rawValue == id }) else { return }
             let changed = category != selectedCategory
             pageContainerViewController.pager.select(category)
-            if changed { setComposeButtonHidden(false, animated: true) }
+            if changed { resetFloatingControls() }
         }
         pageContainerViewController.pager.onReselect = { [weak self] _ in
             self?.reselectCurrentCategory()
@@ -74,6 +74,7 @@ extension PostListViewController {
     private func reselectCurrentCategory() {
         categoryReselectFeedbackGenerator.impactOccurred()
         pageContainerViewController.scrollToTop(for: selectedCategory, animated: false)
+        resetFloatingControls()
         presenter.didReselectCategory(selectedCategory)
     }
 
@@ -93,6 +94,8 @@ extension PostListViewController {
         guard category != selectedCategory else { return }
         selectedCategory = category
         applySelectedCategory(category)
+        // 左右滑动换分类时，底部栏和发帖按钮保持原来的收放状态
+        resetScrollDirection()
         presenter.didSelectCategory(category)
     }
 }

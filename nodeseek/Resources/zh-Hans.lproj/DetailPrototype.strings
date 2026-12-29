@@ -46,7 +46,6 @@
 "thread-paused-with-total" = "已找到 %ld 条 · 已查至第 %ld/%ld 页";
 "thread-paused-without-total" = "已找到 %ld 条 · 已查至第 %ld 页";
 "thread-completed-count" = "共找到 %ld 条回复";
-"thread-completed-empty" = "已查完 · 暂无回复";
 "thread-failed-partial" = "已找到 %ld 条 · %@";
 "thread-continue" = "继续查找";
 "thread-retry" = "重试";
@@ -95,3 +94,6 @@
 "pin-success" = "已置顶回复";
 "unpin-success" = "已取消置顶";
 "reply-preview" = "预览评论";
+"reply-published-go-last-page" = "评论已发布，前往末页";
+"reply-published-go-last-page-hint" = "跳到最后一页底部查看";
+"last-page-loading" = "正在前往末页";

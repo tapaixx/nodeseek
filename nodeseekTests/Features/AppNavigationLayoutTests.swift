@@ -81,6 +81,54 @@ struct AppNavigationLayoutTests {
         #expect(settings.hasConfirmedChoice)
     }
 
+    @Test func homeTabBarMinimizationIsOptInAndOnlyAppliesToHome() throws {
+        guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppNavigationLayoutSettings(userDefaults: defaults)
+        let tabs = MainTabBarController(layoutSettings: settings)
+        tabs.loadViewIfNeeded()
+        if #available(iOS 27.1, *), tabs.traitCollection.verticalBarEdge != .unspecified {
+            #expect(tabs.tabBarMinimizeBehavior == .automatic)
+            return
+        }
+        // 开关在 设置 › 首页，只有多 Tab 模式显示
+        settings.setLayout(.tabs)
+        let home = SettingsHomeViewController(layoutSettings: settings)
+        home.loadViewIfNeeded()
+        let cell = home.tableView(home.tableView, cellForRowAt: IndexPath(row: 3, section: 0))
+        #expect(cell.accessibilityIdentifier == "settings-home-minimize-tab-bar-cell")
+        let content = try #require(cell.contentConfiguration as? UIListContentConfiguration)
+        #expect(content.secondaryText == SettingsL10n.text("需要 iOS 26 或更高版本。"))
+        let toggle = try #require(cell.accessoryView as? UISwitch)
+        #expect(!toggle.isOn)
+        #expect(tabs.tabBarMinimizeBehavior == .never)
+
+        #expect(home.tableView(home.tableView, numberOfRowsInSection: 0) == 5)
+        settings.setLayout(.reading)
+        #expect(home.tableView(home.tableView, numberOfRowsInSection: 0) == 4)
+        settings.setLayout(.tabs)
+
+        tabs.select(.me)
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        #expect(AppNavigationLayoutSettings(userDefaults: defaults).minimizesHomeTabBar)
+        tabs.select(.home)
+        #expect(tabs.tabBarMinimizeBehavior == .onScrollDown)
+        // 底部栏本来就展开时反向滑动，不改收起方式，也不会重播展开动画
+        tabs.expandHomeTabBarIfMinimized()
+        #expect(tabs.tabBarMinimizeBehavior == .onScrollDown)
+        #expect(tabs.tabBar.transform == .identity)
+        tabs.select(.me)
+        #expect(tabs.tabBarMinimizeBehavior == .automatic)
+
+        toggle.isOn = false
+        toggle.sendActions(for: .valueChanged)
+        tabs.select(.home)
+        #expect(tabs.tabBarMinimizeBehavior == .never)
+    }
+
     @Test func settingsChooserConfirmButtonDoesNotCoverContentOnSmallScreen() throws {
         let settings = makeSettings()
         settings.setLayout(.reading)
@@ -153,7 +201,7 @@ struct AppNavigationLayoutTests {
 
         let loginButton = try #require(view.layoutTestButton(identifier: "me-login-button"))
         #expect(loginButton.isHidden == false)
-        for identifier in ["me-discussions-row", "me-comments-row", "me-collections-row", "me-check-in-row", "me-recent-row", "me-probe-row", "me-mail-row"] {
+        for identifier in ["me-discussions-row", "me-comments-row", "me-collections-row", "me-check-in-row", "me-recent-row", "me-read-later-row", "me-probe-row", "me-mail-row"] {
             #expect(view.layoutTestView(identifier: identifier) != nil)
         }
         #expect(view.layoutTestView(identifier: "me-probe-row")?.accessibilityLabel == "探针")

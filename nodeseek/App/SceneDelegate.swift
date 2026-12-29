@@ -13,6 +13,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private var launchTask: Task<Void, Never>?
     private let appRouter = AppRouter()
     private let deepLinkRouter = AppDeepLinkRouter()
+    private let clipboardLink = ClipboardLinkOpener(settings: .shared)
+    private var clipboardTask: Task<Void, Never>?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = scene as? UIWindowScene else { return }
@@ -87,12 +89,17 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private func presentOnboarding(from root: UIViewController, in window: UIWindow) {
         // 同一次启动只呈现一个引导；根界面已更换或已有弹窗时不抢占。
         guard window.rootViewController === root, root.presentedViewController == nil else { return }
-        if !LayoutChooserViewController.presentIfNeeded(from: root) {
+        if LayoutChooserViewController.presentIfNeeded(from: root) {
+            // 能走到布局选择的基本都是新安装，跳过本版介绍，否则杀掉重开会再弹一次。
+            WhatsNewModule.markCurrentReleasePresented()
+        } else {
             WhatsNewModule.presentIfNeeded(from: root)
         }
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
+        clipboardTask?.cancel()
+        clipboardLink.dismiss()
         launchTask?.cancel()
         launchTask = nil
     }
@@ -100,6 +107,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         AppMessageCenter.shared.start()
         DirectPushMonitor.shared.start()
+        clipboardLink.sceneDidBecomeActive()
+        clipboardTask?.cancel()
+        clipboardTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await launchTask?.value
+            guard !Task.isCancelled, scene.activationState == .foregroundActive else { return }
+            await clipboardLink.check(in: appRouter)
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await launchTask?.value
@@ -112,10 +127,16 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        clipboardLink.sceneWillResignActive()
+    }
+
     func sceneWillEnterForeground(_ scene: UIScene) {
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
+        clipboardTask?.cancel()
+        clipboardLink.dismiss()
         AppMessageCenter.shared.stop()
         DirectPushMonitor.shared.stop()
         DirectPushBackground.schedule()

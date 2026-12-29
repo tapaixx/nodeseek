@@ -88,7 +88,7 @@ class PostListRouter: PostListRouterProtocol {
     }
 
     func navigateToCheckIn(boardURL: URL) {
-        show(UserInfoWebViewController(profileURL: boardURL, title: "签到"))
+        show(UserInfoWebViewController(profileURL: boardURL, title: AppL10n.text("签到")))
     }
 
     func navigateToNotification(notificationURL: URL) {
@@ -132,6 +132,10 @@ class PostListRouter: PostListRouterProtocol {
         }
 
         show(recentViewController)
+    }
+
+    func navigateToReadLater() {
+        show(ReadLaterViewController())
     }
 
     func navigateToHotList() {

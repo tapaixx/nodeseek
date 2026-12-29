@@ -1,6 +1,6 @@
 ---
 name: nodeseek-crashlytics
-description: 排查 NodeSeek 的 Firebase Crashlytics 崩溃、使用 MCP 查询报告、检查 GitHub Actions 符号上传并补传匹配的 dSYM。
+description: 通过官方 Firebase MCP 查询 NodeSeek 的 Crashlytics 报告，按 Issue ID 追踪修复提交，核对发布版本与堆栈，按授权添加备注或关闭已修复的 issue，排查和补传缺失的 dSYM。
 ---
 
 # NodeSeek Crashlytics
@@ -9,11 +9,30 @@ description: 排查 NodeSeek 的 Firebase Crashlytics 崩溃、使用 MCP 查询
 
 ## 查询与分析
 
-先发现当前可用的 Firebase MCP 工具，不假设已安装或已登录。没有工具时说明限制；需要配置时参考 [Firebase MCP](https://firebase.google.com/docs/crashlytics/ai-assistance-mcp)。安装配置不等于已经通过身份验证或有项目访问权限。
+使用官方 [Firebase Crashlytics MCP](https://firebase.google.com/docs/crashlytics/ai-assistance-mcp)。先发现当前会话可用的工具。查询、分析和判断能否关闭均为只读操作。缺少工具时核对项目根目录的 `.codex/config.toml` 和 `codex mcp get firebase`，配置变更后新开 Codex 会话。若未登录，在交互终端运行 `npx -y firebase-tools@15.39.0 login --interactive`，由用户在 Google 页面完成授权。CLI 版本跟随项目 MCP 配置。授权失败或缺少项目权限时报告具体原因，不切换到浏览器自动化。
 
-按用户指定的版本、时间范围或 issue 查询，使用 `crashlytics_get_report` 找到影响较大的问题，再用 `crashlytics_get_issue`、`crashlytics_list_events` 或 `crashlytics_batch_get_events` 获取具体堆栈。工具名称与参数以当前工具列表为准。
+使用 `plutil -extract GOOGLE_APP_ID raw nodeseek/Resources/GoogleService-Info.plist` 获取 Firebase App ID，按用户指定的时间、版本、事件类型和问题状态查询。用 `crashlytics_get_report` 汇总影响，再用 `crashlytics_get_issue`、`crashlytics_list_events` 或 `crashlytics_batch_get_events` 检查各变体的构建和异常栈。参数与支持的过滤条件以当前工具定义为准。只引用必要的脱敏信息。
 
-结合事件对应的构建版本、Git SHA 和源码分析，不把当前源码行号直接套到旧版本。区分实际堆栈证据与推测。添加备注或关闭 issue 仅在任务授权范围内执行。
+## 追踪修复记录
+
+1. 排查时从 Firebase 复制完整 Issue ID，赋给 `issue_id`，用 `git log --all --oneline --fixed-strings --grep="Crashlytics-Issue: $issue_id"` 查历史修复。早期提交可能缺少标记，查不到时再按崩溃函数、文件和发布版本核对历史。
+2. 修复提交保留中文标题，正文末尾空一行后写入 `Crashlytics-Issue: <完整 Issue ID>`。每个问题写一行，使用问题级 ID，避免误填短前缀、Variant ID 或 Event ID。合并到 `main` 时核对最终提交，尤其是 squash 后的正文。
+3. 用户授权回填 Firebase 备注后，逐个 Issue 用 `crashlytics_list_notes` 查重，再用 `crashlytics_create_note` 记录修复提交 SHA、根因、验证结果和已确认包含修复的版本及构建号。尚未发布时注明「待发布」。写入后回读核对。
+
+同一修复覆盖两个 Issue 时，提交信息示例为
+
+```text
+fix(detail): 修复点开楼层通知后立即切走时偶发闪退
+
+Crashlytics-Issue: da3b866304ba13d41c5e990592bd2a92
+Crashlytics-Issue: 71e7e6162834389d9dfa38cfa95c9121
+```
+
+## 核验修复和关闭
+
+1. 对照出错构建的 Git SHA、异常和调用栈。用 `gh release list` 核对发布标签，用 `git merge-base --is-ancestor "$fix_sha" "$release_sha"` 或对照发布源码确认修复已包含。只合入本地、修复后仍有同一崩溃、关键变体无法归因或仅有防御性改动时，保留开放并说明缺少的证据。
+2. 仅在用户授权修改状态后操作。逐项核对项目、App、完整 issue ID、崩溃签名和当前状态。通过 `crashlytics_update_issue` 修改目标问题。只关闭已确认修复的问题。
+3. 使用 `crashlytics_get_issue` 回读并确认状态为 `CLOSED`。结果不明确时先重新查询，避免重复提交。报告链接、修复版本和未关闭原因。
 
 ## GitHub Actions 自动上传
 

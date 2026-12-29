@@ -14,7 +14,7 @@
 		7A1000262FA0000000000001 /* libwebp in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1000272FA0000000000001 /* libwebp */; };
 		7A1000152FA0000000000001 /* JXPhotoBrowser in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1000172FA0000000000001 /* JXPhotoBrowser */; };
 		7A1000182FA0000000000001 /* DTCoreText in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1000192FA0000000000001 /* DTCoreText */; };
-		7A10001C2FA0000000000001 /* SVGKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7A10001D2FA0000000000001 /* SVGKit */; };
+		7A10001C2FA0000000000001 /* SwiftDraw in Frameworks */ = {isa = PBXBuildFile; productRef = 7A10001D2FA0000000000001 /* SwiftDraw */; };
 		7A1000202FA0000000000001 /* FramePlay in Frameworks */ = {isa = PBXBuildFile; productRef = 7A1000212FA0000000000001 /* FramePlay */; };
 		7B1000202FA0000000000001 /* TabStripKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7B1000212FA0000000000001 /* TabStripKit */; };
 		7C1000202FA0000000000001 /* SkeletonKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7C1000212FA0000000000001 /* SkeletonKit */; };
@@ -67,17 +67,23 @@
 				AppRuntime/Storage/HotListWidgetStore.swift,
 				SharedCore/Domain/HotList.swift,
 				SharedCore/Domain/HotListSourceSettings.swift,
+				AppRuntime/Services/Probe/NezhaClient.swift,
 				AppRuntime/Services/Probe/ProbeService.swift,
 				AppRuntime/Services/Probe/ProbeWidgetLoader.swift,
 				AppRuntime/Storage/ProbeInstanceStore.swift,
 				AppRuntime/Storage/ProbeSessionStore.swift,
 				AppRuntime/Storage/ProbeKeychain.swift,
 				AppRuntime/Storage/ProbeSharedStorage.swift,
+				AppRuntime/UI/ProbeLatencyStyle.swift,
+				Resources/ProbeLatency.xcassets,
 				Resources/ProbeAdapters/probe-adapter-cfsm.json,
 				Resources/ProbeAdapters/probe-adapter-komari.json,
 				Resources/ProbeAdapters/probe-adapter-monitor.json,
+				Resources/ProbeAdapters/probe-adapter-nezha.json,
 				SharedCore/Domain/ProbeModels.swift,
+				SharedCore/Localization/AppL10n.swift,
 				SharedCore/Probe/ProbeAdapterEngine.swift,
+				SharedCore/Probe/NezhaPayload.swift,
 				SharedCore/Probe/ProbeAdapterSpec.swift,
 				SharedCore/Probe/ProbeDatacenter.swift,
 				SharedCore/Probe/ProbeGeo.swift,
@@ -147,7 +153,7 @@
 				7A1000092FA0000000000001 /* Kingfisher in Frameworks */,
 				7A1000152FA0000000000001 /* JXPhotoBrowser in Frameworks */,
 				7A1000182FA0000000000001 /* DTCoreText in Frameworks */,
-				7A10001C2FA0000000000001 /* SVGKit in Frameworks */,
+				7A10001C2FA0000000000001 /* SwiftDraw in Frameworks */,
 				7A1000202FA0000000000001 /* FramePlay in Frameworks */,
 				7B1000202FA0000000000001 /* TabStripKit in Frameworks */,
 				7C1000202FA0000000000001 /* SkeletonKit in Frameworks */,
@@ -237,7 +243,7 @@
 				7A1000082FA0000000000001 /* Kingfisher */,
 				7A1000172FA0000000000001 /* JXPhotoBrowser */,
 				7A1000192FA0000000000001 /* DTCoreText */,
-				7A10001D2FA0000000000001 /* SVGKit */,
+				7A10001D2FA0000000000001 /* SwiftDraw */,
 				7A1000212FA0000000000001 /* FramePlay */,
 				7B1000212FA0000000000001 /* TabStripKit */,
 				7C1000212FA0000000000001 /* SkeletonKit */,
@@ -311,7 +317,7 @@
 				7A1000072FA0000000000001 /* XCRemoteSwiftPackageReference "Kingfisher" */,
 				7A1000162FA0000000000001 /* XCRemoteSwiftPackageReference "PhotoBrowser" */,
 				7A10001A2FA0000000000001 /* XCRemoteSwiftPackageReference "DTCoreText" */,
-				7A10001B2FA0000000000001 /* XCRemoteSwiftPackageReference "SVGKit" */,
+				7A10001B2FA0000000000001 /* XCRemoteSwiftPackageReference "SwiftDraw" */,
 				7A1000222FA0000000000001 /* XCLocalSwiftPackageReference "Packages/FramePlay" */,
 				7B1000222FA0000000000001 /* XCLocalSwiftPackageReference "Packages/TabStripKit" */,
 				7C1000222FA0000000000001 /* XCLocalSwiftPackageReference "Packages/SkeletonKit" */,
@@ -431,7 +437,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.8.4;
+				MARKETING_VERSION = 1.12.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mistj.nodeseek.ProbeWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -461,7 +467,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.8.4;
+				MARKETING_VERSION = 1.12.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mistj.nodeseek.ProbeWidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "match AppStore com.mistj.nodeseek.ProbeWidget";
@@ -495,7 +501,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.8.4;
+				MARKETING_VERSION = 1.12.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lsqlite3",
@@ -533,7 +539,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.8.4;
+				MARKETING_VERSION = 1.12.0;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lsqlite3",
@@ -682,7 +688,7 @@
 				DEVELOPMENT_TEAM = Z9K94479DQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.8.4;
+				MARKETING_VERSION = 1.12.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mistj.nodeseekTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -704,7 +710,7 @@
 				DEVELOPMENT_TEAM = Z9K94479DQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.8.4;
+				MARKETING_VERSION = 1.12.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.mistj.nodeseekTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -814,12 +820,12 @@
 				minimumVersion = 1.6.28;
 			};
 		};
-		7A10001B2FA0000000000001 /* XCRemoteSwiftPackageReference "SVGKit" */ = {
+		7A10001B2FA0000000000001 /* XCRemoteSwiftPackageReference "SwiftDraw" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/SVGKit/SVGKit.git";
+			repositoryURL = "https://github.com/swhitty/SwiftDraw.git";
 			requirement = {
-				branch = 3.x;
-				kind = branch;
+				kind = exactVersion;
+				version = 0.31.0;
 			};
 		};
 		7A1000252FA0000000000001 /* XCRemoteSwiftPackageReference "WhatsNewKit" */ = {
@@ -897,10 +903,10 @@
 			package = 7A10001A2FA0000000000001 /* XCRemoteSwiftPackageReference "DTCoreText" */;
 			productName = DTCoreText;
 		};
-		7A10001D2FA0000000000001 /* SVGKit */ = {
+		7A10001D2FA0000000000001 /* SwiftDraw */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 7A10001B2FA0000000000001 /* XCRemoteSwiftPackageReference "SVGKit" */;
-			productName = SVGKit;
+			package = 7A10001B2FA0000000000001 /* XCRemoteSwiftPackageReference "SwiftDraw" */;
+			productName = SwiftDraw;
 		};
 		FA1000020000000000000001 /* FirebaseCrashlytics */ = {isa = XCSwiftPackageProductDependency; package = FA1000030000000000000001 /* Firebase */; productName = FirebaseCrashlytics; };
 /* End XCSwiftPackageProductDependency section */

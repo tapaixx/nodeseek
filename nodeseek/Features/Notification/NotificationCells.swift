@@ -66,7 +66,7 @@ final class NotificationMentionCell: UITableViewCell {
         self.onProfileTapped = onProfileTapped
         self.onMarkReadTapped = onMarkReadTapped
         nameButton.setTitle(record.commenterName, for: .normal)
-        actionLabel.text = tab == .atMe ? "在帖子中@了我" : "回复了我的帖子"
+        actionLabel.text = tab == .atMe ? AppL10n.text("在帖子中@了我") : AppL10n.text("回复了我的帖子")
         titleLabel.text = record.title
         timeLabel.text = timeText
         unreadDotView.isHidden = record.isViewed
@@ -107,7 +107,7 @@ final class NotificationMentionCell: UITableViewCell {
         unreadDotView.isHidden = true
 
         profileButton.translatesAutoresizingMaskIntoConstraints = false
-        profileButton.accessibilityLabel = "打开用户主页"
+        profileButton.accessibilityLabel = AppL10n.text("打开用户主页")
         profileButton.addTarget(self, action: #selector(profileTapped), for: .touchUpInside)
 
         nameButton.contentHorizontalAlignment = .leading
@@ -128,7 +128,7 @@ final class NotificationMentionCell: UITableViewCell {
         markReadButton.translatesAutoresizingMaskIntoConstraints = false
         markReadButton.setImage(UIImage(systemName: "envelope.open", withConfiguration: symbolConfiguration), for: .normal)
         markReadButton.tintColor = .secondaryLabel
-        markReadButton.accessibilityLabel = "标为已读"
+        markReadButton.accessibilityLabel = AppL10n.text("标为已读")
         markReadButton.accessibilityIdentifier = "notification-mark-read-button"
         markReadButton.addTarget(self, action: #selector(markReadTapped), for: .touchUpInside)
 
@@ -197,6 +197,7 @@ final class NotificationMessageCell: UITableViewCell {
     private let nameLabel = UILabel()
     private let contentLabel = UILabel()
     private let timeLabel = UILabel()
+    private let peerUnreadLabel = UILabel()
     private var representedID: Int?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -224,12 +225,14 @@ final class NotificationMessageCell: UITableViewCell {
         nameLabel.text = nil
         contentLabel.text = nil
         timeLabel.text = nil
+        peerUnreadLabel.isHidden = true
     }
 
     func configure(
         record: NodeSeekMessageConversationRecord,
         currentUserID: Int?,
-        timeText: String
+        timeText: String,
+        showsPeerUnread: Bool
     ) {
         updateTypography()
         representedID = record.maxID
@@ -239,8 +242,11 @@ final class NotificationMessageCell: UITableViewCell {
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         timeLabel.text = timeText
-        unreadDotView.isHidden = record.isViewed
-        accessibilityLabel = [participantName, contentLabel.text, timeText]
+        unreadDotView.isHidden = !record.isUnread(for: currentUserID)
+        let peerUnread = showsPeerUnread && record.isAwaitingPeerRead(for: currentUserID)
+        peerUnreadLabel.isHidden = !peerUnread
+        accessibilityLabel = [participantName, contentLabel.text, timeText,
+                              peerUnread ? DirectMessageL10n.text("对方未读") : nil]
             .compactMap { $0 }
             .joined(separator: " ")
 
@@ -255,6 +261,7 @@ final class NotificationMessageCell: UITableViewCell {
         nameLabel.font = AppTypography.font(basePointSize: 17)
         timeLabel.font = AppTypography.font(basePointSize: 12)
         contentLabel.font = AppTypography.font(basePointSize: 15)
+        peerUnreadLabel.font = AppTypography.font(basePointSize: 12)
     }
 
     private func setupUI() {
@@ -277,8 +284,21 @@ final class NotificationMessageCell: UITableViewCell {
         contentLabel.numberOfLines = 2
 
         timeLabel.textColor = .secondaryLabel
+        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let textStack = UIStackView(arrangedSubviews: [nameLabel, contentLabel, timeLabel])
+        // 比时间再浅一档，只做轻提示；不用红点，避免和「我有未读」混淆。
+        peerUnreadLabel.text = "· " + DirectMessageL10n.text("对方未读")
+        peerUnreadLabel.textColor = .tertiaryLabel
+        peerUnreadLabel.isHidden = true
+        peerUnreadLabel.accessibilityIdentifier = "notification-message-peer-unread"
+        peerUnreadLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let timeRow = UIStackView(arrangedSubviews: [timeLabel, peerUnreadLabel, UIView()])
+        timeRow.axis = .horizontal
+        timeRow.alignment = .firstBaseline
+        timeRow.spacing = 4
+
+        let textStack = UIStackView(arrangedSubviews: [nameLabel, contentLabel, timeRow])
         textStack.translatesAutoresizingMaskIntoConstraints = false
         textStack.axis = .vertical
         textStack.alignment = .fill

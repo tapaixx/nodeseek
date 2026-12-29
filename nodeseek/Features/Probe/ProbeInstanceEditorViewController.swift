@@ -63,7 +63,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         nameText = instance?.name ?? ""
         hiddenNodeIDs = instance?.hiddenNodeIDs ?? []
         super.init(style: .insetGrouped)
-        title = instance == nil ? "添加探针" : "编辑探针"
+        title = instance == nil ? AppL10n.text("添加探针") : AppL10n.text("编辑探针")
         if let instance, let snapshot = store.snapshot(for: instance.id) {
             nodes = ProbeServer.ordered(
                 snapshot: snapshot, instance: ProbeInstance(id: instance.id, name: instance.name, baseURL: instance.baseURL,
@@ -88,7 +88,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .cancel, primaryAction: UIAction { [weak self] _ in
             self?.cancelEditor()
         })
-        let save = UIBarButtonItem(title: "保存", primaryAction: UIAction { [weak self] _ in self?.save() })
+        let save = UIBarButtonItem(title: AppL10n.text("保存"), primaryAction: UIAction { [weak self] _ in self?.save() })
         save.style = .done
         save.accessibilityIdentifier = "probe-editor-save"
         navigationItem.rightBarButtonItem = save
@@ -97,7 +97,8 @@ final class ProbeInstanceEditorViewController: UITableViewController {
             do {
                 savedAPIKey = try store.apiKey(for: existing)
                 apiKeyText = savedAPIKey ?? ""
-                testConnection()
+                if adapterID != "nezha" { testConnection() }
+                else if existing.authMode == .token && savedAPIKey == nil { connection = .failure(.credentialUnavailable) }
             } catch {
                 connection = .failure(.credentialUnavailable)
             }
@@ -118,7 +119,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         ProbeAdapterEngine.normalizedBaseURL(urlText)
     }
 
-    private var usesAPIKey: Bool { adapterID == "komari" }
+    private var usesAPIKey: Bool { adapterID == "komari" || adapterID == "nezha" }
 
     private var apiKey: String? {
         let trimmed = apiKeyText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -126,11 +127,11 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     }
 
     private var canClearSavedAPIKey: Bool {
-        usesAPIKey && savedAPIKey != nil && apiKey == nil && existing?.baseURL == normalizedURL
+        adapterID == "komari" && existing?.adapterID == adapterID && savedAPIKey != nil && apiKey == nil && existing?.baseURL == normalizedURL
     }
 
     private func restoreAPIKeyForEndpoint(updateVisibleCell: Bool = true) {
-        apiKeyText = usesAPIKey && existing?.baseURL == normalizedURL ? savedAPIKey ?? "" : ""
+        apiKeyText = usesAPIKey && existing?.adapterID == adapterID && existing?.baseURL == normalizedURL ? savedAPIKey ?? "" : ""
         guard updateVisibleCell, usesAPIKey, let row = visiblePanelRows.firstIndex(of: .apiKey) else { return }
         let index = IndexPath(row: row, section: Section.panel.rawValue)
         if let cell = tableView.cellForRow(at: index) as? ProbeTextFieldCell {
@@ -144,6 +145,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         verifiedURL = nil
         connection = .idle
         reloadConnection()
+        guard adapterID != "nezha" else { return }
         debounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 800_000_000)
             guard !Task.isCancelled else { return }
@@ -152,7 +154,9 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     }
 
     private func testConnection() {
+        debounceTask?.cancel()
         testTask?.cancel()
+        verifiedURL = nil
         guard let url = normalizedURL else {
             connection = urlText.trimmingCharacters(in: .whitespaces).isEmpty ? .idle : .invalidURL
             reloadConnection()
@@ -224,7 +228,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
                 try sessions.remove(instanceID: instanceID, baseURL: origin)
             }
         } catch { showCredentialError(error); return }
-        instance.name = name.isEmpty ? (url.host ?? "探针") : name
+        instance.name = name.isEmpty ? (url.host ?? AppL10n.text("探针")) : name
         if instance.baseURL != url {
             // 换了面板地址，旧的别名和顺序不再对应。
             instance.aliases = [:]
@@ -236,6 +240,17 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         }
         instance.adapterID = adapterID
         instance.requiresAuthentication = adapterID == "monitor" && sessions.session(instanceID: instanceID, baseURL: url) != nil
+        if adapterID == "nezha" {
+            let mode: ProbeInstance.AuthMode = apiKey == nil ? .guest : .token
+            if existing?.baseURL != url || existing?.adapterID != adapterID || mode != instance.authMode
+                || savedAPIKey != apiKey || instance.configurationID == nil || instance.nezhaFailure != nil {
+                instance.configurationID = UUID()
+            }
+            instance.authMode = mode
+        } else {
+            instance.authMode = nil
+            instance.configurationID = nil
+        }
         if url == verifiedURL {
             instance.hiddenNodeIDs = hiddenNodeIDs.intersection(panelOrder)
             instance.nodeOrder = panelOrder
@@ -251,18 +266,22 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         dismiss(animated: true)
     }
 
-    /// 有多种内置探针时，让用户选择类型。换类型后节点 ID 不再对应，需要重新测试。
+    private func adapterName(_ engine: ProbeAdapterEngine) -> String {
+        engine.spec.id == "nezha" ? NSLocalizedString("哪吒", tableName: "Probe", comment: "") : engine.spec.name
+    }
+
+    /// 换类型后节点 ID 不再对应，需要重新测试。
     private func presentTypePicker() {
         let engines = registry.engines
         guard engines.count > 1 else { return }
-        let alert = UIAlertController(title: "探针类型", message: nil, preferredStyle: .actionSheet)
+        let alert = UIAlertController(title: AppL10n.text("探针类型"), message: nil, preferredStyle: .actionSheet)
         for engine in engines {
             let id = engine.spec.id
-            alert.addAction(UIAlertAction(title: engine.spec.name, style: .default) { [weak self] _ in
+            alert.addAction(UIAlertAction(title: adapterName(engine), style: .default) { [weak self] _ in
                 self?.selectAdapter(id)
             })
         }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: AppL10n.text("取消"), style: .cancel))
         let typeIndex = IndexPath(row: PanelRow.type.rawValue, section: Section.panel.rawValue)
         if let cell = tableView.cellForRow(at: typeIndex) {
             alert.popoverPresentationController?.sourceView = cell
@@ -286,15 +305,15 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     }
 
     private func connectionDetail(version: String?, count: Int) -> String {
-        let name = registry.engine(id: adapterID)?.spec.name
+        let name = registry.engine(id: adapterID).map(adapterName)
         let versionText = version.map { value in name.map { "\($0) \(value)" } ?? value }
-        return [versionText, "\(count) 台服务器"].compactMap { $0 }.joined(separator: " · ")
+        return [versionText, AppL10n.format("%@ 台服务器", count)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func confirmDelete() {
         guard let existing else { return }
-        let alert = UIAlertController(title: "删除“\(existing.name)”？", message: "只删除本机的配置和缓存，不影响面板。", preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: "删除探针", style: .destructive) { [weak self] _ in
+        let alert = UIAlertController(title: AppL10n.format("删除“%@”？", existing.name), message: AppL10n.text("只删除本机的配置和缓存，不影响面板。"), preferredStyle: .actionSheet)
+        alert.addAction(UIAlertAction(title: AppL10n.text("删除探针"), style: .destructive) { [weak self] _ in
             guard let self else { return }
             if existing.requiresAuthentication == true {
                 do { try sessions.remove(instanceID: instanceID, baseURL: existing.baseURL) }
@@ -308,7 +327,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
             Task { [service] in await service.forget(instanceID: existing.id) }
             dismiss(animated: true)
         })
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: AppL10n.text("取消"), style: .cancel))
         alert.popoverPresentationController?.sourceView = tableView
         present(alert, animated: true)
     }
@@ -331,7 +350,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section) {
-        case .servers: return nodes.isEmpty ? nil : "服务器 · 显示 \(nodes.count - hiddenNodeIDs.intersection(nodes.map(\.id)).count)/\(nodes.count)"
+        case .servers: return nodes.isEmpty ? nil : AppL10n.format("服务器 · 显示 %1$@/%2$@", nodes.count - hiddenNodeIDs.intersection(nodes.map(\.id)).count, nodes.count)
         default: return nil
         }
     }
@@ -339,12 +358,15 @@ final class ProbeInstanceEditorViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section) {
         case .panel:
+            if adapterID == "nezha" {
+                return NSLocalizedString("公开面板只需 HTTPS 地址。私有面板需填写哪吒 V2 API Token，并授予清单读取权限。", tableName: "Probe", comment: "")
+            }
             if usesAPIKey {
                 return NSLocalizedString("Komari 支持公开面板或使用 API Key 的私有面板。面板需要使用 HTTPS。", tableName: "Probe", comment: "")
             }
-            let summary = registry.engine(id: adapterID)?.spec.summary ?? "只读取游客可见的数据，不需要账号密码。"
-            return "\(summary)面板需要使用 HTTPS。"
-        case .servers: return nodes.isEmpty ? nil : "点按切换是否显示，拖动调整顺序。"
+            let summary = registry.engine(id: adapterID)?.spec.summary.map(AppL10n.text) ?? AppL10n.text("只读取游客可见的数据，不需要账号密码。")
+            return AppL10n.format("%@面板需要使用 HTTPS。", summary)
+        case .servers: return nodes.isEmpty ? nil : AppL10n.text("点按切换是否显示，拖动调整顺序。")
         default: return nil
         }
     }
@@ -363,7 +385,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         case .delete, .none:
             let cell = UITableViewCell()
             var content = cell.defaultContentConfiguration()
-            content.text = "删除探针"
+            content.text = AppL10n.text("删除探针")
             content.textProperties.color = .systemRed
             content.textProperties.alignment = .center
             cell.contentConfiguration = content
@@ -376,8 +398,8 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         switch row {
         case .type:
             let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-            cell.textLabel?.text = "类型"
-            cell.detailTextLabel?.text = registry.engine(id: adapterID)?.spec.name ?? adapterID
+            cell.textLabel?.text = AppL10n.text("类型")
+            cell.detailTextLabel?.text = registry.engine(id: adapterID).map(adapterName) ?? adapterID
             cell.accessibilityIdentifier = "probe-editor-type"
             if registry.engines.count > 1 {
                 cell.selectionStyle = .default
@@ -390,7 +412,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
             let cell = tableView.dequeueReusableCell(withIdentifier: ProbeTextFieldCell.reuseIdentifier, for: indexPath) as! ProbeTextFieldCell
             switch row {
             case .url:
-                cell.configure(title: "地址", text: urlText, placeholder: "probe.example.com", keyboard: .URL) { [weak self] text in
+                cell.configure(title: AppL10n.text("地址"), text: urlText, placeholder: "probe.example.com", keyboard: .URL) { [weak self] text in
                     guard let self else { return }
                     let previousURL = normalizedURL
                     urlText = text
@@ -399,13 +421,13 @@ final class ProbeInstanceEditorViewController: UITableViewController {
                 }
                 cell.textField.accessibilityIdentifier = "probe-editor-url"
             case .name:
-                cell.configure(title: "名称", text: nameText, placeholder: "默认使用域名", keyboard: .default) { [weak self] text in
+                cell.configure(title: AppL10n.text("名称"), text: nameText, placeholder: AppL10n.text("默认使用域名"), keyboard: .default) { [weak self] text in
                     self?.nameText = text
                 }
                 cell.textField.accessibilityIdentifier = "probe-editor-name"
             case .apiKey:
                 cell.configure(
-                    title: NSLocalizedString("API Key", tableName: "Probe", comment: ""),
+                    title: NSLocalizedString(adapterID == "nezha" ? "API Token" : "API Key", tableName: "Probe", comment: ""),
                     text: apiKeyText,
                     placeholder: NSLocalizedString("可选", tableName: "Probe", comment: ""),
                     keyboard: .asciiCapable,
@@ -439,33 +461,33 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         cell.accessoryView = nil
         switch connection {
         case .idle:
-            cell.textLabel?.text = "测试连接"
+            cell.textLabel?.text = AppL10n.text("测试连接")
             cell.textLabel?.textColor = .label
-            cell.detailTextLabel?.text = "填写地址后会自动测试"
+            cell.detailTextLabel?.text = adapterID == "nezha" ? nil : AppL10n.text("填写地址后会自动测试")
             cell.imageView?.image = UIImage(systemName: "bolt.horizontal.circle")
         case .testing:
-            cell.textLabel?.text = "正在连接…"
+            cell.textLabel?.text = AppL10n.text("正在连接…")
             cell.textLabel?.textColor = .secondaryLabel
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.startAnimating()
             cell.accessoryView = spinner
             cell.imageView?.image = UIImage(systemName: "bolt.horizontal.circle")
         case .success(let version, let count):
-            cell.textLabel?.text = "连接成功"
+            cell.textLabel?.text = AppL10n.text("连接成功")
             cell.textLabel?.textColor = .label
             cell.detailTextLabel?.text = connectionDetail(version: version, count: count)
             cell.imageView?.image = UIImage(systemName: "checkmark.circle.fill")
             cell.imageView?.tintColor = .systemGreen
         case .failure(let error):
-            cell.textLabel?.text = "连接失败，点按重试"
+            cell.textLabel?.text = AppL10n.text("连接失败，点按重试")
             cell.textLabel?.textColor = .systemRed
             cell.detailTextLabel?.text = error.message(forAdapter: adapterID)
             cell.imageView?.image = UIImage(systemName: "exclamationmark.triangle.fill")
             cell.imageView?.tintColor = .systemRed
         case .invalidURL:
-            cell.textLabel?.text = "地址无效"
+            cell.textLabel?.text = AppL10n.text("地址无效")
             cell.textLabel?.textColor = .systemRed
-            cell.detailTextLabel?.text = "请填写 HTTPS 面板地址，例如 probe.example.com"
+            cell.detailTextLabel?.text = AppL10n.text("请填写 HTTPS 面板地址，例如 probe.example.com")
             cell.imageView?.image = UIImage(systemName: "link.badge.plus")
             cell.imageView?.tintColor = .systemRed
         }
@@ -486,7 +508,7 @@ final class ProbeInstanceEditorViewController: UITableViewController {
         cell.imageView?.image = UIImage(systemName: hidden ? "circle" : "checkmark.circle.fill")
         cell.imageView?.tintColor = hidden ? .tertiaryLabel : .label
         cell.accessibilityTraits = hidden ? .button : [.button, .selected]
-        cell.accessibilityHint = hidden ? "点按显示" : "点按隐藏"
+        cell.accessibilityHint = hidden ? AppL10n.text("点按显示") : AppL10n.text("点按隐藏")
         return cell
     }
 

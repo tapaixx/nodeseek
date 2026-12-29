@@ -42,6 +42,18 @@ final class DirectMessageViewController: UIViewController {
     private let input = UITextView()
     private let placeholder = UILabel()
     private let addImage = UIButton(type: .system)
+    private let stickerButton = UIButton(type: .system)
+    private lazy var stickerPanel: UIInputView = makeStickerPanel()
+    private var stickerPanelHeight: NSLayoutConstraint?
+    private let stickerCookieSession = NodeSeekCookieSession()
+    /// 最近一次文字键盘的高度，表情面板按它对齐，切换时输入栏不跳动。
+    private var typingKeyboardHeight: CGFloat?
+    /// 每次切换输入方式递增，丢弃已过时的表情面板准备任务。
+    private var inputSession = 0
+    /// 表情图要用的网页 Cookie 已同步过；之后切换不再等待，面板立即出现。
+    private var isStickerMediaPrepared = false
+    /// 面板设定高度与系统实际摆放高度的差值，校正一次后各会话共用，切换时输入栏保持不动。
+    private static var stickerPanelHeightAdjustment: CGFloat = 0
     private let submit = UIButton(type: .system)
     private let attachments = DirectMessageAttachmentStrip()
     private let attachmentSeparator = UIView()
@@ -439,7 +451,21 @@ final class DirectMessageViewController: UIViewController {
         deliveryRow.addArrangedSubview(deliveryLabel)
         deliveryRow.isHidden = true
 
-        let inputRow = UIStackView(arrangedSubviews: [input, submit])
+        stickerButton.accessibilityIdentifier = "direct-message-sticker"
+        stickerButton.translatesAutoresizingMaskIntoConstraints = false
+        stickerButton.setContentHuggingPriority(.required, for: .horizontal)
+        stickerButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        stickerButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        stickerButton.addTarget(self, action: #selector(toggleStickerPanel), for: .touchUpInside)
+        configureStickerButton()
+
+        // 表情面板打开时点输入框回到文字键盘；不拦截原有的点按与选择。
+        let returnToKeyboard = UITapGestureRecognizer(target: self, action: #selector(inputTappedWhileStickers))
+        returnToKeyboard.cancelsTouchesInView = false
+        returnToKeyboard.delegate = self
+        input.addGestureRecognizer(returnToKeyboard)
+
+        let inputRow = UIStackView(arrangedSubviews: [input, stickerButton, submit])
         inputRow.axis = .horizontal
         inputRow.alignment = .bottom
         inputRow.spacing = 2
@@ -578,6 +604,7 @@ final class DirectMessageViewController: UIViewController {
         center.addObserver(self, selector: #selector(accountDidChange), name: .nodeSeekAccountSessionDidChange, object: nil)
         center.addObserver(self, selector: #selector(updateDraft), name: DirectMessageDrafts.didChange, object: drafts)
         center.addObserver(self, selector: #selector(updateTextStyle), name: AppTextSizeSettings.didChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(keyboardWillChangeFrame(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
     }
 
     @objc private func updateTextStyle() {
@@ -681,8 +708,11 @@ final class DirectMessageViewController: UIViewController {
 
     private func loadHistory(generation token: Int) async {
         let trigger = currentTrigger
+        let startedAt = Date()
         var debugOutcome = "已中止"
+        AppLog.info(.service, "私信会话加载开始 peer=\(peerID), trigger=\(trigger.debugName), loaded=\(didLoadHistory)")
         defer {
+            AppLog.info(.service, "私信会话加载结束 peer=\(peerID), trigger=\(trigger.debugName), outcome=\(debugOutcome), elapsedMs=\(AppLog.elapsedMilliseconds(since: startedAt))")
             if token == generation {
                 showDebugRefresh("\(debugOutcome) · \(trigger.debugName) · \(Self.debugTime()) · 间隔 \(DirectMessageRefreshInterval.seconds())s")
                 loadTask = nil
@@ -718,7 +748,9 @@ final class DirectMessageViewController: UIViewController {
         // 发送完成前已发出的 GET 不能用于确认该次发送。
         let startingDelivery = drafts[key].delivery
         do {
+            let requestStartedAt = Date()
             let history = try await client.load(peerID: peerID, as: current)
+            AppLog.info(.service, "私信会话接口返回 peer=\(peerID), messages=\(history.messages.count), requestMs=\(AppLog.elapsedMilliseconds(since: requestStartedAt)), totalMs=\(AppLog.elapsedMilliseconds(since: startedAt))")
             let account = await accountStore.snapshot()?.account
             guard await accountStore.directMessageIdentity() == current, generation == token, canRefresh,
                   !AccountSwitchCoordinator.shared.isTransitioning else { return }
@@ -737,6 +769,7 @@ final class DirectMessageViewController: UIViewController {
             guard await accountStore.directMessageIdentity() == current, generation == token, canRefresh,
                   !Task.isCancelled, !AccountSwitchCoordinator.shared.isTransitioning else { return }
             debugOutcome = "刷新失败"
+            AppLog.warning(.service, "私信会话加载失败 peer=\(peerID), trigger=\(trigger.debugName), error=\(Self.logDescription(of: error)), elapsedMs=\(AppLog.elapsedMilliseconds(since: startedAt))")
             if let failure = error as? DirectMessageError, failure == .loginRequired || failure == .sessionChanged {
                 requireLogin()
             } else {
@@ -746,6 +779,13 @@ final class DirectMessageViewController: UIViewController {
                 }
             }
         }
+    }
+
+    /// 日志只记错误类型和代码，不记响应正文。
+    private static func logDescription(of error: Error) -> String {
+        if let failure = error as? DirectMessageError { return "\(failure)" }
+        let nsError = error as NSError
+        return "\(nsError.domain)(\(nsError.code))"
     }
 
     /// 调试版在页面顶部显示刷新状态，正式版不做任何事。
@@ -966,6 +1006,7 @@ final class DirectMessageViewController: UIViewController {
         }
         input.isEditable = isSessionVerified && !loginRequired
         addImage.isEnabled = input.isEditable
+        stickerButton.isEnabled = input.isEditable
         configureAddImageButton(hasError: hasFailedUploads)
         let visibleAttachments = hidesTextWhileSending ? [] : draft.attachments
         attachments.render(visibleAttachments)
@@ -1191,7 +1232,7 @@ extension DirectMessageViewController {
 
     @objc private func startImageInsertion() {
         guard input.isEditable, let key = draftKey, presentedViewController == nil else { return }
-        keyboardDismiss?.dismissKeyboard()
+        // 不主动收起键盘：选图弹窗关闭后系统会把焦点还给输入框，打字中途插图不用再点一次输入框。
         let uploader: NewDiscussionImageUploader
         if let imageUploader {
             uploader = imageUploader
@@ -1268,8 +1309,150 @@ extension DirectMessageViewController {
     }
 }
 
+// MARK: - 表情面板
+
+extension DirectMessageViewController: UIGestureRecognizerDelegate {
+    private func makeStickerPanel() -> UIInputView {
+        let panel = UIInputView(frame: CGRect(x: 0, y: 0, width: 0, height: 300), inputViewStyle: .keyboard)
+        panel.allowsSelfSizing = true
+        let picker = NodeSeekStickerPickerView()
+        picker.onSelectSticker = { [weak self] item in self?.insertSticker(item.token) }
+        // 回复区的贴纸视图默认隐藏、带卡片底色；放进键盘面板时直接显示并融入键盘背景。
+        picker.isHidden = false
+        picker.backgroundColor = .clear
+        picker.layer.cornerRadius = 0
+        picker.accessibilityIdentifier = "direct-message-sticker-panel"
+        panel.addSubview(picker)
+        NSLayoutConstraint.activate([
+            picker.topAnchor.constraint(equalTo: panel.topAnchor),
+            picker.leadingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.leadingAnchor),
+            picker.trailingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.trailingAnchor),
+            picker.bottomAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.bottomAnchor)
+        ])
+        let height = panel.heightAnchor.constraint(equalToConstant: stickerPanelTargetHeight)
+        height.isActive = true
+        stickerPanelHeight = height
+        return panel
+    }
+
+    /// 与文字键盘等高；还没见过键盘时先用常见高度。
+    private var stickerPanelTargetHeight: CGFloat {
+        max(216, (typingKeyboardHeight ?? 300) + Self.stickerPanelHeightAdjustment)
+    }
+
+    private var isShowingStickers: Bool {
+        input.inputView != nil && input.inputView === stickerPanel
+    }
+
+    private func configureStickerButton(animated: Bool = false) {
+        guard animated else {
+            applyStickerButtonConfiguration()
+            return
+        }
+        // 图标和面板同时切换，淡入淡出比直接跳变更连贯。
+        UIView.transition(with: stickerButton, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.applyStickerButtonConfiguration()
+        }
+    }
+
+    private func applyStickerButtonConfiguration() {
+        var config = UIButton.Configuration.plain()
+        let showing = isShowingStickers
+        config.image = UIImage(systemName: showing ? "keyboard" : "face.smiling")
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
+        config.baseForegroundColor = .label
+        config.contentInsets = .zero
+        stickerButton.configuration = config
+        stickerButton.accessibilityLabel = showing ? DirectMessageL10n.text("文字键盘") : DirectMessageL10n.text("表情")
+    }
+
+    @objc private func toggleStickerPanel() {
+        guard input.isEditable else { return }
+        if isShowingStickers {
+            switchInput(to: nil)
+            return
+        }
+        guard !isStickerMediaPrepared else {
+            showStickerPanel()
+            return
+        }
+        inputSession += 1
+        let session = inputSession
+        Task { [weak self] in
+            guard let self else { return }
+            // 表情图走站内地址，先同步网页 Cookie，避免被 Cloudflare 拦下显示成文字。
+            await stickerCookieSession.prepareMediaRequest()
+            isStickerMediaPrepared = true
+            guard session == inputSession, view.window != nil, input.isEditable else { return }
+            showStickerPanel()
+        }
+    }
+
+    private func showStickerPanel() {
+        stickerPanelHeight?.constant = stickerPanelTargetHeight
+        switchInput(to: stickerPanel)
+    }
+
+    private func switchInput(to inputView: UIView?) {
+        inputSession += 1
+        input.inputView = inputView
+        configureStickerButton(animated: true)
+        if input.isFirstResponder {
+            input.reloadInputViews()
+        } else {
+            input.becomeFirstResponder()
+        }
+    }
+
+    @objc private func inputTappedWhileStickers() {
+        guard isShowingStickers, input.isFirstResponder else { return }
+        switchInput(to: nil)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func insertSticker(_ token: String) {
+        guard input.isEditable, input.markedTextRange == nil,
+              draftKey.map({ drafts[$0].delivery != .sending }) ?? true else { return }
+        let selection = input.selectedRange
+        let result = StickerTokenInsertion.inserting(token: token, into: input.text, selectedRange: selection)
+        let replacement = (result.text as NSString).substring(
+            with: NSRange(location: selection.location, length: result.selectedRange.location - selection.location)
+        )
+        // 走系统输入通道插入，撤销、草稿保存和高度更新都沿用打字的路径。
+        input.insertText(replacement)
+    }
+
+    @objc private func keyboardWillChangeFrame(_ notification: Notification) {
+        guard input.isFirstResponder,
+              let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let window = view.window else { return }
+        let height = window.bounds.maxY - window.convert(frame, from: nil).minY
+        // 外接键盘或收起时只剩很窄的条，不拿来对齐。
+        guard height > 150 else { return }
+        if input.inputView == nil {
+            typingKeyboardHeight = height
+        } else if isShowingStickers, let typingKeyboardHeight, abs(typingKeyboardHeight - height) > 0.5 {
+            // 系统摆放面板时可能另加底部安全区；记下差值并校正一次，之后切换输入栏不再上下跳。
+            // 差值限定在合理范围，目标高度不再变化时停止，避免反复重载输入视图。
+            Self.stickerPanelHeightAdjustment = min(100, max(-100, Self.stickerPanelHeightAdjustment + typingKeyboardHeight - height))
+            guard let constraint = stickerPanelHeight, abs(constraint.constant - stickerPanelTargetHeight) > 0.5 else { return }
+            constraint.constant = stickerPanelTargetHeight
+            input.reloadInputViews()
+        }
+    }
+}
+
 extension DirectMessageViewController: UITextViewDelegate {
     func textViewDidEndEditing(_ textView: UITextView) {
+        inputSession += 1
+        if textView.inputView != nil {
+            textView.inputView = nil
+            configureStickerButton()
+        }
         saveInput()
     }
 

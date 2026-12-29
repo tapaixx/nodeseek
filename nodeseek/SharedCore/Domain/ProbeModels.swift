@@ -57,6 +57,46 @@ nonisolated struct ProbeMetrics: Codable, Equatable, Sendable {
     }
 }
 
+/// Komari 返回一小时的汇总，CF 返回本轮延迟、丢包率和可选的历史抽样。
+nonisolated struct ProbeLatency: Codable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let type: String?
+    let latest: Double?
+    let average: Double?
+    let failurePercent: Double?
+
+    enum CurrentRound: String, Codable, Sendable {
+        case success, timeout
+    }
+    var currentRound: CurrentRound? = nil
+    var isInterval: Bool? = nil
+
+    var hasFailed: Bool {
+        if let currentRound { return currentRound == .timeout }
+        return failurePercent == 100
+    }
+    var hasReading: Bool { latest != nil || hasFailed }
+
+    enum Level: Equatable, Sendable {
+        case normal, warning, critical
+    }
+
+    /// 延迟和失败率各自分档，完全失败时用红色的「失败」代替延迟。
+    var latestLevel: Level? { hasFailed ? .critical : latest.map(Self.delayLevel) }
+    var averageLevel: Level? { average.map(Self.delayLevel) }
+    var failureLevel: Level? {
+        guard let failurePercent else { return nil }
+        if failurePercent > 20 { return .critical }
+        return failurePercent > 0 ? .warning : .normal
+    }
+
+    private static func delayLevel(_ milliseconds: Double) -> Level {
+        if milliseconds > 240 { return .critical }
+        return milliseconds > 150 ? .warning : .normal
+    }
+}
+
 /// 面板对某节点给出的最新状态。
 nonisolated struct ProbeStatus: Codable, Equatable, Sendable {
     let nodeID: String
@@ -66,6 +106,7 @@ nonisolated struct ProbeStatus: Codable, Equatable, Sendable {
     var sampledAt: Date?
     var metrics: ProbeMetrics
     var network: [ProbeNetworkSeries]? = nil
+    var latencies: [ProbeLatency]? = nil
 }
 
 /// 历史曲线上的一个点。Komari 历史记录里的内存总量为 0，内存百分比需要结合节点总量计算。
@@ -89,6 +130,11 @@ nonisolated struct ProbeInstance: Codable, Equatable, Sendable, Identifiable {
     var aliases: [String: String]
     /// 會話另存 Keychain；小組件沒有登入權限時只使用 App 更新的快照。
     var requiresAuthentication: Bool? = nil
+    enum AuthMode: String, Codable, Sendable { case guest, token }
+    var authMode: AuthMode?
+    var configurationID: UUID?
+
+    var usesCredential: Bool { adapterID == "komari" || (adapterID == "nezha" && authMode == .token) }
 
     init(id: UUID = UUID(), name: String, baseURL: URL, adapterID: String,
          hiddenNodeIDs: Set<String> = [], nodeOrder: [String] = [], aliases: [String: String] = [:]) {
@@ -134,7 +180,7 @@ nonisolated enum ProbeFetchError: String, Codable, Error, Equatable, Sendable {
     /// 面板开启了私有站点，游客无法读取。
     case privateSite
     /// 401/403 或权限不足。
-    case unauthorized
+    case unauthorized, forbidden, upgradeFailed
     /// 本机共享 Keychain 不可用。
     case credentialUnavailable
     /// 面板开启了 Cloudflare Turnstile 人机验证，App 无法完成验证。

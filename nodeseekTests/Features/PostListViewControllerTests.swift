@@ -489,6 +489,7 @@ struct PostListViewControllerTests {
         let notificationButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-notification-button"))
         let searchButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-search-button"))
         let recentVisitedButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-recent-visited-button"))
+        let readLaterButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-read-later-button"))
         let hotListButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-hot-list-button"))
         let probeButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-probe-button"))
         let mailButton = try #require(viewController.view.firstButton(accessibilityIdentifier: "post-list-side-menu-mail-button"))
@@ -557,6 +558,8 @@ struct PostListViewControllerTests {
         UIView.setAnimationsEnabled(animationsWereEnabled)
 
         #expect(presenter.didTapRecentVisitedCount == 1)
+        readLaterButton.sendActions(for: .touchUpInside)
+        #expect(presenter.didTapReadLaterCount == 1)
         #expect(sideMenu.frame.maxX <= 0.5)
         #expect(backdrop.isHidden == true)
 
@@ -1078,5 +1081,6 @@ private final class ComposeTrackingScrollView: UIScrollView {
     let fakePan = ComposeFakePan()
 
     override var isTracking: Bool { true }
+    override var isDragging: Bool { true }
     override var panGestureRecognizer: UIPanGestureRecognizer { fakePan }
 }

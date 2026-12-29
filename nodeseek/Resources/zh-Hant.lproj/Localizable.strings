@@ -36,6 +36,7 @@
 "访问被拒绝，请在网页中确认登录或验证状态。" = "存取遭拒，請在網頁上確認登入或驗證狀態。";
 "操作过于频繁，请稍后再试。" = "操作過於頻繁，請稍後再試。";
 "提交超时，请刷新确认是否成功。" = "提交逾時，請重新整理確認是否成功。";
+"该帖已设为只读，无法回复。" = "這篇貼文已設為唯讀，無法回覆。";
 "操作结果未确认，请刷新查看。" = "操作結果未確認，請重新整理查看。";
 "需要网页验证，请打开通知网页后重试" = "需要網頁驗證，請開啟通知網頁後重試";
 "标记已读失败，请稍后重试" = "標記已讀失敗，請稍後再試";
@@ -70,6 +71,8 @@
 "发送结果未确认，请核对会话。" = "無法確認是否已傳送，請查看對話。";
 "仍然重试" = "仍要重試";
 "加载更早消息" = "載入更早的訊息";
+"对方未读" = "對方未讀";
+"私信显示对方未读" = "私訊顯示對方未讀";
 
 /* Photo browser */
 "分享图片" = "分享圖片";
@@ -123,3 +126,49 @@
 "appearance.system" = "跟隨系統";
 "appearance.light" = "淺色";
 "appearance.dark" = "深色";
+
+/* Push Notification Settings */
+"push.settings.title" = "推播通知";
+"push.settings.steps.body" = "1. 使用 Telegram，並已綁定官方 Bot 接收通知\n2. 在本 App 開啟推播通知\n3. 自行私有部署 ns-apns，步驟見下方專案文件";
+"push.settings.summary.notDetermined" = "未開啟";
+"push.settings.summary.denied" = "系統已關閉";
+"push.settings.summary.enabled" = "已開啟";
+"push.settings.status.notDetermined" = "尚未開啟";
+"push.settings.status.denied" = "已關閉";
+"push.settings.status.authorized" = "已開啟";
+"push.settings.status.provisional" = "暫時開啟";
+"push.settings.status.unknown" = "未知";
+"push.settings.section.steps" = "使用步驟";
+"push.settings.section.permission" = "系統權限";
+"push.settings.section.token" = "Device Token";
+"push.settings.section.nsApns" = "ns-apns";
+"push.settings.footer.permission" = "不會在開啟本頁時跳出提示，只有點「開啟通知」才會向系統申請。";
+"push.settings.footer.token" = "複製後貼到 ns-apns 設定頁的 Device Token。換機或重裝後需要重新取得。";
+"push.settings.footer.nsApns" = "本 App 不託管推播。部署完成後，將上方 Token 填入 ns-apns 設定頁。";
+"push.settings.permission.status" = "目前狀態";
+"push.settings.permission.enable" = "開啟通知";
+"push.settings.permission.enable.detail" = "允許顯示橫幅、聲音與標記";
+"push.settings.permission.openSettings" = "前往系統設定";
+"push.settings.permission.openSettings.detail" = "通知已關閉，需要在系統設定中重新開啟";
+"push.settings.token.current" = "目前 Token";
+"push.settings.token.fetchingDetail" = "正在向系統取得，首次可能需要稍等片刻…";
+"push.settings.token.fetchFailedFormat" = "取得失敗：%@";
+"push.settings.token.empty.notDetermined" = "尚未取得，請先開啟通知";
+"push.settings.token.empty.denied" = "系統通知已關閉，請先在系統設定中開啟";
+"push.settings.token.empty.authorized" = "通知已開啟，請點擊下方「取得 Token」向系統取得";
+"push.settings.token.fetch" = "取得 Token";
+"push.settings.token.fetching" = "正在取得 Token…";
+"push.settings.token.fetch.detail" = "註冊本機，成功後顯示於上方";
+"push.settings.token.fetching.detail" = "等待 Apple 推播服務回應，首次可能需要稍等片刻";
+"push.settings.token.copy" = "複製 Token";
+"push.settings.token.copy.detail" = "複製到剪貼簿";
+"push.settings.token.copy.empty" = "尚無可複製的內容";
+"push.settings.toast.permissionFailedFormat" = "通知權限申請失敗：%@";
+"push.settings.toast.permissionDenied" = "未開啟通知權限，可在系統設定中重新開啟";
+"push.settings.toast.alreadyFetching" = "正在向系統取得 Token，請稍候";
+"push.settings.toast.fetching" = "正在取得 Token，請稍候…";
+"push.settings.toast.timeout" = "系統暫未回傳 Token，請檢查網路後稍候或重試";
+"push.settings.toast.copied" = "已複製 Token，前往 ns-apns 設定頁貼上即可";
+"push.settings.toast.fetchFailedFormat" = "取得 Token 失敗：%@";
+"push.settings.toast.refreshedSame" = "Token 已重新整理（與目前一致）";
+"push.settings.toast.updated" = "已取得最新 Token";

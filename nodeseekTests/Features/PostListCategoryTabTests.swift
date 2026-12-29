@@ -173,6 +173,76 @@ struct PostListCategoryTabTests {
         #expect(presenter.selectedCategories.isEmpty)
     }
 
+    /// 其他分类加载数据、回顶时也会滚动，不能让当前页的发帖按钮跟着变；左右滑到别的分类后恢复显示。
+    @Test func composeButtonIgnoresHiddenCategoriesAndStaysHiddenAfterPaging() throws {
+        let list = makePostListViewController(presenter: SpyPostListPresenter(), layout: .tabs)
+        list.loadViewIfNeeded()
+        list.renderCategories([.all, .daily, .tech], selected: .all)
+        let pages = list.pageContainerViewController
+        let compose = try #require(list.view.subviews.compactMap { $0 as? PostListComposeButton }.first)
+        pages.onListEndDragging?(1.5)
+        #expect(!compose.isUserInteractionEnabled)
+
+        // 停在顶部的滚动视图原本会让按钮出现
+        let atTop = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        try #require(pages.hostViewControllers[.tech]).onListScroll?(atTop)
+        #expect(!compose.isUserInteractionEnabled)
+        try #require(pages.hostViewControllers[.all]).onListScroll?(atTop)
+        #expect(compose.isUserInteractionEnabled)
+
+        pages.onListEndDragging?(1.5)
+        #expect(!compose.isUserInteractionEnabled)
+        // 左右滑动换分类保持收起，点分类标签才重新出现
+        list.syncSelectedCategoryFromPageContainerIfNeeded(.daily)
+        #expect(!compose.isUserInteractionEnabled)
+    }
+
+    /// 快速甩动时手指按着的时间太短，拖动距离来不及累计，要靠松手速度判断方向。
+    @Test func flickTogglesComposeButtonWithoutTrackedDrag() throws {
+        let list = makePostListViewController(presenter: SpyPostListPresenter(), layout: .tabs)
+        list.loadViewIfNeeded()
+        let pages = list.pageContainerViewController
+        let compose = try #require(list.view.subviews.compactMap { $0 as? PostListComposeButton }.first)
+        #expect(compose.isUserInteractionEnabled)
+        pages.onListEndDragging?(1.5)
+        #expect(!compose.isUserInteractionEnabled)
+        // 轻轻松手不算甩动，保持原状态
+        pages.onListEndDragging?(-0.05)
+        #expect(!compose.isUserInteractionEnabled)
+        pages.onListEndDragging?(-1.5)
+        #expect(compose.isUserInteractionEnabled)
+    }
+
+    @Test func bottomBarTracksOnlyTheVisibleCategoryAfterRapidTaps() async throws {
+        guard #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let list = makePostListViewController(presenter: SpyPostListPresenter(), layout: .tabs)
+        list.loadViewIfNeeded()
+        list.renderCategories([.all, .daily, .tech], selected: .all)
+        let pages = list.pageContainerViewController
+        let all = try #require(pages.hostViewControllers[.all])
+        let tech = try #require(pages.hostViewControllers[.tech])
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = list
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        try await waitForPostList { list.contentScrollView(for: .bottom) != nil }
+        let original = try #require(list.contentScrollView(for: .bottom) as? UITableView)
+        #expect(original.isDescendant(of: all.view))
+        pages.pager.select(.daily)
+        pages.pager.select(.tech)
+        try await waitForPostList(timeoutNanoseconds: 2_000_000_000) { !pages.pager.isTransitioning }
+        #expect(pages.currentCategory == .tech)
+        let current = try #require(list.contentScrollView(for: .bottom) as? UITableView)
+        #expect(current.isDescendant(of: tech.view))
+
+        // 旧页面迟到的回调不能把底栏切回之前的列表。
+        all.onListAppear?(original)
+        #expect(list.contentScrollView(for: .bottom) === current)
+    }
+
     @Test func rapidCategoryTapsFinishOnLastSelectedPage() async throws {
         let list = makePostListViewController(presenter: SpyPostListPresenter())
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

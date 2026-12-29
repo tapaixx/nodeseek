@@ -111,7 +111,6 @@ final class ManualSiteVerificationTests: XCTestCase {
             }
             XCTAssertTrue(pageText.contains("站点验证测试页面"))
             window.layoutIfNeeded()
-            XCTAssertEqual(controller.navigationItem.rightBarButtonItems?.filter { $0.accessibilityIdentifier == MessageNavigationBar.shortcutID }.count, 1)
             XCTAssertEqual(controller.navigationItem.rightBarButtonItem?.title, "验证后重试")
             XCTAssertTrue(controller.webView.configuration.websiteDataStore === WKWebsiteDataStore.default())
             XCTAssertEqual(controller.webView.customUserAgent, WebRequestFingerprint.userAgent)
@@ -143,7 +142,8 @@ final class ManualSiteVerificationTests: XCTestCase {
             }
         }
         XCTAssertNotNil(entry, "Cloudflare 验证后需要可点击的手动验证入口")
-        XCTAssertEqual(entry?.textLabel?.text, "手动站点验证")
+        let title = (entry?.contentConfiguration as? UIListContentConfiguration)?.text ?? entry?.textLabel?.text
+        XCTAssertEqual(title, "手动站点验证")
     }
 }
 

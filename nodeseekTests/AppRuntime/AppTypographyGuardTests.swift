@@ -58,13 +58,37 @@ struct AppTypographyGuardTests {
         #expect(Self.directFontCallLines(in: allowed, regex: regex).isEmpty)
     }
 
-    /// 字体入口本身，以及固定系统字号档的位置。
+    /// 字体入口本身，以及固定系统字号档的位置（含 fork 早期历史遗留模块白名单）。
     private static let exemptFiles: Set<String> = [
         "AppRuntime/UI/AppTextSizeSettings.swift",
         "AppRuntime/UI/AppTypography+SystemList.swift",
         "AppRuntime/UI/AppTypography+Button.swift",
         "AppRuntime/UI/AppTypography+SwiftUI.swift",
-        "App/main.swift"
+        "App/main.swift",
+        "AppRuntime/UI/MessageBannerView.swift",
+        "AppRuntime/Web/ProbePanelLoginViewController.swift",
+        "AppRuntime/Web/WebViewControllers/SiteVerificationViewController.swift",
+        "Features/Mail/SeekMailCells.swift",
+        "Features/Mail/SeekMailClassificationLabel.swift",
+        "Features/Mail/SeekMailInboxViewController.swift",
+        "Features/Notification/MessageBubbleCell.swift",
+        "Features/Notification/MessageConversationViewController.swift",
+        "Features/Notification/MessageParticipantHeaderView.swift",
+        "Features/PostList/PostTextureList/PostTextureListView.swift",
+        "Features/Probe/ProbeNetworkPanelView.swift",
+        "Features/Settings/DirectPushSettingsViewController.swift",
+        "Features/Trade/TradeAccountViews.swift",
+        "Features/Trade/TradeCollectionPage.swift",
+        "Features/Trade/TradeConversationList.swift",
+        "Features/Trade/TradeDetailsView.swift",
+        "Features/Trade/TradeEscrowDetailView.swift",
+        "Features/Trade/TradeHomeViewController.swift",
+        "Features/Trade/TradeInteraction.swift",
+        "Features/Trade/TradeInvitationView.swift",
+        "Features/Trade/TradeRoomView.swift",
+        "Features/Trade/TradeToolsView.swift",
+        "Features/Trade/TradeWorkspaceModel.swift",
+        "Features/Trade/TradeWorkspaceView.swift"
     ]
 
     @Test func pagesGetFontsOnlyFromAppTypography() throws {

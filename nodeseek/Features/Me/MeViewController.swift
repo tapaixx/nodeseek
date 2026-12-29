@@ -17,8 +17,9 @@ final class MeViewController: UIViewController {
     private let notificationClient: NodeSeekNotificationClientProtocol
     private let router = PostListRouter()
     private let visitedStore: VisitedPostStoreProtocol
+    private let readLaterSettings: ReadLaterSettings
 
-    private var account = AccountResponse(displayName: "游客", isLoggedIn: false)
+    private var account = AccountResponse(displayName: AppL10n.text("游客"), isLoggedIn: false)
     private var profile: UserProfileRecord?
     private var progress: UserTodayProgressRecord?
     private var loadTask: Task<Void, Never>?
@@ -35,13 +36,14 @@ final class MeViewController: UIViewController {
     private lazy var profileCard = MeProfileCardView(avatarView: avatarView) { [weak self] destination in
         self?.openStat(destination)
     }
-    private let discussionsRow = MeListRowView(symbolName: "doc.text", title: "我的帖子")
-    private let commentsRow = MeListRowView(symbolName: "bubble.left", title: "我的评论")
-    private let collectionsRow = MeListRowView(symbolName: "bookmark", title: "我的收藏")
-    private let checkInRow = MeListRowView(symbolName: "checkmark.seal", title: "每日签到")
-    private let recentRow = MeListRowView(symbolName: "clock.arrow.circlepath", title: "最近浏览")
+    private let discussionsRow = MeListRowView(symbolName: "doc.text", title: AppL10n.text("我的帖子"))
+    private let commentsRow = MeListRowView(symbolName: "bubble.left", title: AppL10n.text("我的评论"))
+    private let collectionsRow = MeListRowView(symbolName: "bookmark", title: AppL10n.text("我的收藏"))
+    private let checkInRow = MeListRowView(symbolName: "checkmark.seal", title: AppL10n.text("每日签到"))
+    private let recentRow = MeListRowView(symbolName: "clock.arrow.circlepath", title: AppL10n.text("最近浏览"))
+    private let readLaterRow = MeListRowView(symbolName: "eyeglasses", title: AppL10n.text("稍后阅读"))
     private let hotListRow = MeListRowView(symbolName: "flame", title: HotListL10n.text("热榜"))
-    private let probeRow = MeListRowView(symbolName: "server.rack", title: "探针")
+    private let probeRow = MeListRowView(symbolName: "server.rack", title: AppL10n.text("探针"))
     private let mailRow = MeListRowView(symbolName: "envelope", title: SeekMailL10n.text("邮箱"))
     private let tradeRow = MeListRowView(symbolName: "arrow.left.arrow.right", title: TradeText.text("交易系统"))
     private var sectionHeaderLabels: [UILabel] = []
@@ -51,15 +53,17 @@ final class MeViewController: UIViewController {
         client: NodeSeekUserContentClient? = nil,
         notificationClient: NodeSeekNotificationClientProtocol? = nil,
         visitedStore: VisitedPostStoreProtocol? = nil,
+        readLaterSettings: ReadLaterSettings? = nil,
         avatarView: MeProfileAvatarView? = nil
     ) {
         self.accountController = accountController ?? PostListSideMenuAccountController()
         self.client = client ?? NodeSeekUserContentClient()
         self.notificationClient = notificationClient ?? NodeSeekNotificationClient()
         self.visitedStore = visitedStore ?? VisitedPostStore.shared
+        self.readLaterSettings = readLaterSettings ?? .shared
         self.avatarView = avatarView ?? MeProfileAvatarView()
         super.init(nibName: nil, bundle: nil)
-        title = "我的"
+        title = AppL10n.text("我的")
     }
 
     required init?(coder: NSCoder) {
@@ -74,6 +78,13 @@ final class MeViewController: UIViewController {
     /// 邮箱行右侧显示全部邮箱的未读数。
     @objc private func mailUnreadDidChange() {
         mailRow.setValue(SeekMailUnreadMonitor.badgeText(SeekMailUnreadMonitor.shared.totalUnread))
+    }
+
+    /// 稍后阅读行右侧显示篇数，没有时不显示；总开关关闭时整行收起。
+    @objc private func readLaterDidChange() {
+        readLaterRow.isHidden = !readLaterSettings.isEnabled
+        let count = ReadLaterStore.shared.records.count
+        readLaterRow.setValue(count == 0 ? nil : "\(count)")
     }
 
     override func viewDidLoad() {
@@ -97,6 +108,10 @@ final class MeViewController: UIViewController {
         )
         SeekMailUnreadMonitor.shared.start()
         mailUnreadDidChange()
+        for name in [ReadLaterStore.didChangeNotification, ReadLaterSettings.didChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(readLaterDidChange), name: name, object: nil)
+        }
+        readLaterDidChange()
         // 等本地账号快照确定卡片类型，避免先闪现可点击的游客布局。
         contentStack.isHidden = true
 
@@ -115,7 +130,7 @@ final class MeViewController: UIViewController {
     @objc private func appTextSizeDidChange() {
         profileCard.updateTextSize()
         sectionHeaderLabels.forEach { $0.font = AppTypography.font(.footnote) }
-        [checkInRow, discussionsRow, commentsRow, collectionsRow, recentRow, hotListRow, probeRow, mailRow, tradeRow].forEach { $0.updateTextSize() }
+        [checkInRow, discussionsRow, commentsRow, collectionsRow, recentRow, readLaterRow, hotListRow, probeRow, mailRow, tradeRow].forEach { $0.updateTextSize() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -142,7 +157,7 @@ final class MeViewController: UIViewController {
             target: self,
             action: #selector(settingsTapped)
         )
-        settingsItem.accessibilityLabel = "设置"
+        settingsItem.accessibilityLabel = AppL10n.text("设置")
         settingsItem.accessibilityIdentifier = "me-settings-button"
         navigationItem.rightBarButtonItem = settingsItem
         navigationController?.navigationBar.tintColor = .label
@@ -161,12 +176,12 @@ final class MeViewController: UIViewController {
 
         contentStack.addArrangedSubview(profileCard)
         contentStack.setCustomSpacing(22, after: profileCard)
-        let contentHeader = makeSectionHeader("我的内容")
+        let contentHeader = makeSectionHeader(AppL10n.text("我的内容"))
         contentStack.addArrangedSubview(contentHeader)
         contentStack.setCustomSpacing(7, after: contentHeader)
         contentStack.addArrangedSubview(Self.makeGroup([discussionsRow, commentsRow, collectionsRow]))
-        contentStack.addArrangedSubview(Self.makeGroup([checkInRow, recentRow, hotListRow]))
-        let toolsHeader = makeSectionHeader("工具")
+        contentStack.addArrangedSubview(Self.makeGroup([checkInRow, recentRow, readLaterRow, hotListRow]))
+        let toolsHeader = makeSectionHeader(AppL10n.text("工具"))
         contentStack.addArrangedSubview(toolsHeader)
         contentStack.setCustomSpacing(7, after: toolsHeader)
         contentStack.addArrangedSubview(Self.makeGroup([probeRow, mailRow, tradeRow]))
@@ -199,6 +214,7 @@ final class MeViewController: UIViewController {
         collectionsRow.addTarget(self, action: #selector(collectionsTapped), for: .touchUpInside)
         checkInRow.addTarget(self, action: #selector(checkInTapped), for: .touchUpInside)
         recentRow.addTarget(self, action: #selector(recentTapped), for: .touchUpInside)
+        readLaterRow.addTarget(self, action: #selector(readLaterTapped), for: .touchUpInside)
         hotListRow.addTarget(self, action: #selector(hotListTapped), for: .touchUpInside)
         probeRow.addTarget(self, action: #selector(probeTapped), for: .touchUpInside)
         mailRow.addTarget(self, action: #selector(mailTapped), for: .touchUpInside)
@@ -208,6 +224,7 @@ final class MeViewController: UIViewController {
         collectionsRow.accessibilityIdentifier = "me-collections-row"
         checkInRow.accessibilityIdentifier = "me-check-in-row"
         recentRow.accessibilityIdentifier = "me-recent-row"
+        readLaterRow.accessibilityIdentifier = "me-read-later-row"
         hotListRow.accessibilityIdentifier = "me-hot-list-row"
         probeRow.accessibilityIdentifier = "me-probe-row"
         mailRow.accessibilityIdentifier = "me-mail-row"
@@ -320,9 +337,9 @@ final class MeViewController: UIViewController {
         recentRow.setValue(nil)
 
         if loggedIn, let gain = progress?.checkInGain {
-            checkInRow.setValue("今日 +\(gain) 鸡腿")
+            checkInRow.setValue(AppL10n.format("今日 +%@ 鸡腿", gain))
         } else {
-            checkInRow.setAction(title: "签到")
+            checkInRow.setAction(title: AppL10n.text("签到"))
         }
     }
 
@@ -406,6 +423,10 @@ final class MeViewController: UIViewController {
         router.navigateToRecentVisitedPosts(visitedStore: visitedStore)
     }
 
+    @objc private func readLaterTapped() {
+        router.navigateToReadLater()
+    }
+
     @objc private func hotListTapped() {
         router.navigateToHotList()
     }
@@ -440,7 +461,7 @@ final class MeViewController: UIViewController {
 
     private func didLogOut() {
         NodeSeekNotificationUnreadCountEvent.post(.zero)
-        accountDidChange(AccountResponse(displayName: "游客", isLoggedIn: false))
+        accountDidChange(AccountResponse(displayName: AppL10n.text("游客"), isLoggedIn: false))
         accountController.refreshIfNeeded(force: true)
         reloadHomeList()
     }
@@ -565,11 +586,11 @@ private final class MeProfileCardView: UIControl {
     ) {
         self.avatarView = avatarView
         statViews = [
-            UserProfileStatView(value: "–", title: "等级"),
-            UserProfileStatView(value: "–", title: "鸡腿") { onStatTap(.credit) },
-            UserProfileStatView(value: "–", title: "星辰") { onStatTap(.stardust) },
-            UserProfileStatView(value: "–", title: "粉丝") { onStatTap(.followers) },
-            UserProfileStatView(value: "–", title: "关注") { onStatTap(.following) }
+            UserProfileStatView(value: "–", title: AppL10n.text("等级")),
+            UserProfileStatView(value: "–", title: AppL10n.text("鸡腿")) { onStatTap(.credit) },
+            UserProfileStatView(value: "–", title: AppL10n.text("星辰")) { onStatTap(.stardust) },
+            UserProfileStatView(value: "–", title: AppL10n.text("粉丝")) { onStatTap(.followers) },
+            UserProfileStatView(value: "–", title: AppL10n.text("关注")) { onStatTap(.following) }
         ]
         super.init(frame: .zero)
         backgroundColor = .secondarySystemGroupedBackground
@@ -635,7 +656,7 @@ private final class MeProfileCardView: UIControl {
         nameLabel.text = profile?.name ?? account.displayName
         if let profile {
             var parts = ["UID \(profile.uid)"]
-            if let days = profile.joinedDays() { parts.append("加入 \(days) 天") }
+            if let days = profile.joinedDays() { parts.append(AppL10n.format("加入 %@ 天", days)) }
             metaLabel.text = parts.joined(separator: " · ")
         } else {
             metaLabel.text = account.nodeSeekUID.map { "UID \($0)" } ?? account.stats.prefix(2).joined(separator: " · ")
@@ -660,8 +681,8 @@ private final class MeProfileCardView: UIControl {
         if let profile {
             let level = profile.levelProgress
             levelTitleLabel.text = level.isMaxRank
-                ? "Lv \(level.rank) 已满级"
-                : "距 Lv \(level.nextRank) 还差 \(level.remaining) 鸡腿"
+                ? AppL10n.format("Lv %@ 已满级", level.rank)
+                : AppL10n.format("距 Lv %1$@ 还差 %2$@ 鸡腿", level.nextRank, level.remaining)
             levelBar.fraction = level.fraction
         } else {
             levelBar.fraction = 0
@@ -670,8 +691,8 @@ private final class MeProfileCardView: UIControl {
 
     func renderGuest(showsSwitchAccount: Bool) {
         memberHeaderHeight.isActive = false
-        nameLabel.text = "未登录"
-        metaLabel.text = "登录后查看等级、鸡腿和今日进度"
+        nameLabel.text = AppL10n.text("me.guest.title")
+        metaLabel.text = AppL10n.text("me.guest.subtitle")
         setSwitchAccountVisible(showsSwitchAccount)
         loginButton.isHidden = false
         updateAccessibility(loggedIn: false)
@@ -712,7 +733,7 @@ private final class MeProfileCardView: UIControl {
         configuration.baseBackgroundColor = .label
         configuration.baseForegroundColor = .systemBackground
         configuration.cornerStyle = .capsule
-        configuration.title = "登录"
+        configuration.title = AppL10n.text("登录")
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
         configuration.setTitleFont(AppTypography.font(basePointSize: 15, weight: .semibold))
         loginButton.configuration = configuration
@@ -834,13 +855,13 @@ private final class MeProfileCardView: UIControl {
                 : NSLocalizedString("重试", tableName: "Me", comment: "")
         }
         if expanded, let level {
-            todayLabel.text = level.isMaxRank ? "\(level.coin) 鸡腿" : "\(level.coin) / \(level.upperBound)"
+            todayLabel.text = level.isMaxRank ? AppL10n.format("%@ 鸡腿", level.coin) : "\(level.coin) / \(level.upperBound)"
             if let today {
                 progressRows.configure(today: today)
             }
         } else {
             todayLabel.text = today.map {
-                "今日 评论 \($0.commentBonusCount)/\($0.maxCommentBonusCount) · 发帖 \($0.postBonusCount)/\($0.maxPostBonusCount)"
+                AppL10n.format("今日 评论 %1$@/%2$@ · 发帖 %3$@/%4$@", $0.commentBonusCount, $0.maxCommentBonusCount, $0.postBonusCount, $0.maxPostBonusCount)
             }
         }
         detailsView.isHidden = !expanded
@@ -854,7 +875,7 @@ private final class MeProfileCardView: UIControl {
         progressChevron.transform = expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
         let state = expanded ? NSLocalizedString("已展开", tableName: "Me", comment: "")
             : NSLocalizedString("已折叠", tableName: "Me", comment: "")
-        levelContainer.accessibilityValue = [state, levelTitleLabel.text, todayLabel.text].compactMap { $0 }.joined(separator: "，")
+        levelContainer.accessibilityValue = [state, levelTitleLabel.text, todayLabel.text].compactMap { $0 }.joined(separator: AppL10n.text("，"))
     }
 
     private func updateAccessibility(loggedIn: Bool) {
@@ -863,8 +884,8 @@ private final class MeProfileCardView: UIControl {
         headerView.isAccessibilityElement = loggedIn
         headerView.accessibilityTraits = .button
         guard loggedIn else {
-            accessibilityLabel = "未登录，登录后查看等级、鸡腿和今日进度"
-            accessibilityHint = "点按登录"
+            accessibilityLabel = AppL10n.text("未登录，登录后查看等级、鸡腿和今日进度")
+            accessibilityHint = AppL10n.text("点按登录")
             // 游客态整卡是一个读屏元素，切换入口改用自定义操作提供。
             accessibilityCustomActions = switchAccountButton.isHidden ? nil : [
                 UIAccessibilityCustomAction(name: AccountsL10n.text("切换账号")) { [weak self] _ in
@@ -877,7 +898,7 @@ private final class MeProfileCardView: UIControl {
         accessibilityCustomActions = nil
         accessibilityLabel = nil
         accessibilityHint = nil
-        headerView.accessibilityLabel = [nameLabel.text, metaLabel.text].compactMap { $0 }.joined(separator: "，")
+        headerView.accessibilityLabel = [nameLabel.text, metaLabel.text].compactMap { $0 }.joined(separator: AppL10n.text("，"))
         headerView.accessibilityHint = NSLocalizedString("编辑个人资料", tableName: "Me", comment: "")
     }
 
@@ -993,7 +1014,7 @@ private final class MeListRowView: UIControl {
 
     private func updateAccessibility() {
         let detail = actionLabel.isHidden ? valueLabel.text : actionLabel.text
-        accessibilityLabel = [titleLabel.text, detail].compactMap { $0 }.joined(separator: "，")
+        accessibilityLabel = [titleLabel.text, detail].compactMap { $0 }.joined(separator: AppL10n.text("，"))
     }
 }
 

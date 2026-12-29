@@ -13,18 +13,18 @@ enum AppNavigationLayout: String, CaseIterable {
     var title: String {
         switch self {
         case .reading:
-            return "阅读模式"
+            return SettingsL10n.text("阅读模式")
         case .tabs:
-            return "多 Tab 模式"
+            return SettingsL10n.text("多 Tab 模式")
         }
     }
 
     var subtitle: String {
         switch self {
         case .reading:
-            return "入口收在侧边栏，\n列表满屏，专心看帖"
+            return AppL10n.text("入口收在侧边栏，\n列表满屏，专心看帖")
         case .tabs:
-            return "首页、通知、我的\n在底部一点即达"
+            return AppL10n.text("首页、通知、我的\n在底部一点即达")
         }
     }
 }
@@ -34,6 +34,7 @@ enum MainTabItem: String, CaseIterable {
     case home
     case notification
     case recent
+    case readLater
     case hot
     case discussions
     case collections
@@ -50,17 +51,18 @@ enum MainTabItem: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .home: return "首页"
-        case .notification: return "通知"
-        case .recent: return "最近浏览"
+        case .home: return AppL10n.text("首页")
+        case .notification: return AppL10n.text("通知")
+        case .recent: return AppL10n.text("最近浏览")
+        case .readLater: return AppL10n.text("稍后阅读")
         case .hot: return HotListL10n.text("热榜")
-        case .discussions: return "我的帖子"
-        case .collections: return "我的收藏"
-        case .comments: return "我的评论"
-        case .search: return "搜一搜"
-        case .probe: return "探针"
+        case .discussions: return AppL10n.text("我的帖子")
+        case .collections: return AppL10n.text("我的收藏")
+        case .comments: return AppL10n.text("我的评论")
+        case .search: return AppL10n.text("搜一搜")
+        case .probe: return AppL10n.text("探针")
         case .mail: return SeekMailL10n.text("邮箱")
-        case .me: return "我的"
+        case .me: return AppL10n.text("我的")
         }
     }
 
@@ -69,6 +71,7 @@ enum MainTabItem: String, CaseIterable {
         case .home: return "house"
         case .notification: return "bell"
         case .recent: return "clock"
+        case .readLater: return "eyeglasses"
         case .hot: return "flame"
         case .discussions: return "doc.text"
         case .collections: return "star"
@@ -112,6 +115,7 @@ final class AppNavigationLayoutSettings {
         static let layout = "appNavigationLayout.layout"
         static let hasConfirmedChoice = "appNavigationLayout.hasConfirmedChoice"
         static let tabItems = "appNavigationLayout.tabItems"
+        static let minimizesHomeTabBar = "appNavigationLayout.minimizesHomeTabBar"
     }
 
     private let userDefaults: UserDefaults
@@ -144,7 +148,13 @@ final class AppNavigationLayoutSettings {
         guard let rawValues = userDefaults.stringArray(forKey: Keys.tabItems) else {
             return MainTabItem.defaultItems
         }
-        return MainTabItem.normalized(rawValues.compactMap(MainTabItem.init(rawValue:)))
+        // 稍后阅读关闭时只是不显示，保存的组合不动，重新打开后回到原位。
+        return MainTabItem.normalized(rawValues.compactMap(MainTabItem.init(rawValue:)).filter(isAvailable))
+    }
+
+    /// 可以放进底部栏的入口；稍后阅读关闭时不提供。
+    func isAvailable(_ item: MainTabItem) -> Bool {
+        item != .readLater || ReadLaterSettings(userDefaults: userDefaults).isEnabled
     }
 
     func setTabItems(_ items: [MainTabItem]) {
@@ -152,6 +162,11 @@ final class AppNavigationLayoutSettings {
         guard normalized != tabItems else { return }
         userDefaults.set(normalized.map(\.rawValue), forKey: Keys.tabItems)
         NotificationCenter.default.post(name: Self.tabItemsDidChangeNotification, object: self)
+    }
+
+    var minimizesHomeTabBar: Bool {
+        get { userDefaults.bool(forKey: Keys.minimizesHomeTabBar) }
+        set { userDefaults.set(newValue, forKey: Keys.minimizesHomeTabBar) }
     }
 
     func markChoiceConfirmed() {

@@ -2,14 +2,33 @@ import UIKit
 
 @MainActor
 final class DetailVoteView: UIView {
-    let model: VoteViewModel
+    /// 同一楼层可重复引用同一投票。保留投票状态，视图随单元格复用释放。
+    @MainActor
+    final class State {
+        let model: VoteViewModel
+        fileprivate let cards = NSHashTable<DetailVoteView>.weakObjects()
+
+        init(id: Int, service: NodeSeekVoteServing?) {
+            model = VoteViewModel(id: id, service: service ?? NodeSeekVoteService.shared)
+            model.onChange = { [weak self] in
+                self?.cards.allObjects.forEach { $0.updateContent() }
+            }
+        }
+    }
+
+    private let state: State
+    var model: VoteViewModel { state.model }
     private let stack = UIStackView()
     private let onHeightChanged: (CGFloat) -> Void
     private var lastHeight: CGFloat = 0
     private var confirming = false
 
-    init(id: Int, service: NodeSeekVoteServing? = nil, onHeightChanged: @escaping (CGFloat) -> Void) {
-        model = VoteViewModel(id: id, service: service ?? NodeSeekVoteService.shared)
+    convenience init(id: Int, service: NodeSeekVoteServing? = nil, onHeightChanged: @escaping (CGFloat) -> Void) {
+        self.init(state: State(id: id, service: service), onHeightChanged: onHeightChanged)
+    }
+
+    init(state: State, onHeightChanged: @escaping (CGFloat) -> Void) {
+        self.state = state
         self.onHeightChanged = onHeightChanged
         super.init(frame: .zero)
         backgroundColor = .secondarySystemBackground
@@ -18,8 +37,8 @@ final class DetailVoteView: UIView {
         stack.axis = .vertical
         stack.spacing = 10
         addSubview(stack)
-        accessibilityIdentifier = "detail-vote-\(id)"
-        model.onChange = { [weak self] in self?.updateContent() }
+        accessibilityIdentifier = "detail-vote-\(model.id)"
+        state.cards.add(self)
         updateContent()
     }
 
@@ -27,18 +46,22 @@ final class DetailVoteView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        model.setVisible(window != nil)
+        model.setVisible(state.cards.allObjects.contains { $0.window != nil })
+    }
+
+    func measuredHeight(width: CGFloat) -> CGFloat {
+        let size = stack.systemLayoutSizeFitting(
+            CGSize(width: max(1, width - 24), height: 0),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        )
+        return ceil(size.height + 24)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width > 24 else { return }
-        let size = stack.systemLayoutSizeFitting(
-            CGSize(width: bounds.width - 24, height: 0),
-            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
-        )
-        stack.frame = CGRect(x: 12, y: 12, width: bounds.width - 24, height: size.height)
-        let height = ceil(size.height + 24)
+        let height = measuredHeight(width: bounds.width)
+        stack.frame = CGRect(x: 12, y: 12, width: bounds.width - 24, height: height - 24)
         if abs(lastHeight - height) > 0.5 {
             lastHeight = height
             onHeightChanged(height)
@@ -72,10 +95,10 @@ final class DetailVoteView: UIView {
 
     private func updateContent() {
         stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
-        stack.addArrangedSubview(label(model.vote?.title ?? "投票 #\(model.id)", style: .headline))
+        stack.addArrangedSubview(label(model.vote?.title ?? AppL10n.format("投票 #%@", model.id), style: .headline))
         if let vote = model.vote {
-            let mode = "\(vote.isPublic ? "公开" : "匿名") · \(vote.multiple ? "多选" : "单选")"
-            stack.addArrangedSubview(label(mode + (vote.locked ? " · 已锁定" : ""), style: .caption1, color: .secondaryLabel))
+            let mode = "\(vote.isPublic ? AppL10n.text("公开") : AppL10n.text("匿名")) · \(vote.multiple ? AppL10n.text("多选") : AppL10n.text("单选"))"
+            stack.addArrangedSubview(label(mode + (vote.locked ? AppL10n.text(" · 已锁定") : ""), style: .caption1, color: .secondaryLabel))
             for item in vote.items {
                 let selected = model.selected.contains(item.vote_item_id)
                 let option = button(item.text, identifier: "vote-option-\(item.vote_item_id)") { [weak self] in
@@ -91,12 +114,12 @@ final class DetailVoteView: UIView {
                 if !option.isUserInteractionEnabled { option.accessibilityTraits.insert(.notEnabled) }
                 stack.addArrangedSubview(option)
                 if vote.hasVoted, let count = item.count {
-                    stack.addArrangedSubview(label("\(count) 票", style: .caption1, color: .secondaryLabel))
+                    stack.addArrangedSubview(label(AppL10n.format("%@ 票", count), style: .caption1, color: .secondaryLabel))
                 }
             }
             if vote.canSubmit && !model.viewerIsGuest {
-                stack.addArrangedSubview(label(vote.isPublic ? "公开投票，选择可被他人查看。提交后不可修改。" : "提交后不可修改。", style: .caption1, color: .secondaryLabel))
-                let submit = button("提交投票", identifier: "vote-submit") { [weak self] in self?.confirmSubmission() }
+                stack.addArrangedSubview(label(vote.isPublic ? AppL10n.text("公开投票，选择可被他人查看。提交后不可修改。") : AppL10n.text("提交后不可修改。"), style: .caption1, color: .secondaryLabel))
+                let submit = button(AppL10n.text("提交投票"), identifier: "vote-submit") { [weak self] in self?.confirmSubmission() }
                 submit.configuration?.background.backgroundColor = .tertiarySystemFill
                 submit.contentHorizontalAlignment = .center
                 submit.isEnabled = model.canSubmit && !confirming
@@ -105,7 +128,8 @@ final class DetailVoteView: UIView {
         }
         let showsLoginHint = model.viewerIsGuest && model.vote?.locked != true && model.vote?.hasVoted != true
         let message = showsLoginHint ? VoteAuthenticationError.loginRequired.localizedDescription : model.message
-        if let message = message ?? (model.busy ? "正在加载投票…" : (model.vote?.hasVoted == true ? "已投票" : nil)) {
+        let isLoading = model.busy && model.vote == nil
+        if let message = message ?? (isLoading ? AppL10n.text("正在加载投票…") : (model.vote?.hasVoted == true ? AppL10n.text("已投票") : nil)) {
             let status = label(message, style: .footnote, color: .secondaryLabel)
             status.accessibilityIdentifier = "vote-status"
             stack.addArrangedSubview(status)
@@ -117,13 +141,13 @@ final class DetailVoteView: UIView {
         guard !confirming, model.canSubmit, let vote = model.vote,
               let controller = owningViewController(), controller.presentedViewController == nil else { return }
         confirming = true
-        let choices = vote.items.filter { model.selected.contains($0.vote_item_id) }.map(\.text).joined(separator: "、")
-        let alert = UIAlertController(title: "确认提交投票？", message: "已选择：\(choices)\n\(vote.isPublic ? "公开投票，选择可被他人查看。" : "")提交后不可修改。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+        let choices = vote.items.filter { model.selected.contains($0.vote_item_id) }.map(\.text).joined(separator: AppL10n.text("、"))
+        let alert = UIAlertController(title: AppL10n.text("确认提交投票？"), message: AppL10n.format("已选择：%1$@\n%2$@提交后不可修改。", choices, vote.isPublic ? AppL10n.text("公开投票，选择可被他人查看。") : ""), preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: AppL10n.text("取消"), style: .cancel) { [weak self] _ in
             self?.confirming = false
             self?.updateContent()
         })
-        alert.addAction(UIAlertAction(title: "提交", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: AppL10n.text("提交"), style: .default) { [weak self] _ in
             guard let self else { return }
             self.confirming = false
             Task { await self.model.submit() }

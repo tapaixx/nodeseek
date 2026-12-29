@@ -15,11 +15,11 @@ nonisolated enum NodeSeekNotificationTab: Int, CaseIterable, Hashable, Sendable 
     var title: String {
         switch self {
         case .atMe:
-            return "@我"
+            return AppL10n.text("@我")
         case .reply:
-            return "回复主题"
+            return AppL10n.text("回复主题")
         case .message:
-            return "私信"
+            return AppL10n.text("私信")
         }
     }
 
@@ -204,6 +204,17 @@ nonisolated struct NodeSeekMessageConversationRecord: Decodable, Equatable, Send
 
     var isViewed: Bool {
         viewed != 0
+    }
+
+    func isUnread(for currentUserID: Int?) -> Bool {
+        // 摘要里的 viewed 表示收件人的阅读状态，自己发出的消息不显示红点。
+        receiverID == currentUserID && senderID != currentUserID && !isViewed
+    }
+
+    /// 最后一条是我发的、对方还没看。不算我的未读，不进红点和角标。
+    func isAwaitingPeerRead(for currentUserID: Int?) -> Bool {
+        guard let currentUserID else { return false }
+        return senderID == currentUserID && receiverID != currentUserID && !isViewed
     }
 
     func participantID(currentUserID: Int?) -> Int {

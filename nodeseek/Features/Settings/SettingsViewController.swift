@@ -39,8 +39,8 @@ struct SettingsBuildInfo: Equatable {
     init(info: [String: Any]) {
         self.init(
             appVersion: Self.stringValue(info["Build Release Version"])
-                ?? Self.stringValue(info["CFBundleShortVersionString"]) ?? "未知",
-            buildNumber: Self.stringValue(info["CFBundleVersion"]) ?? "未知",
+                ?? Self.stringValue(info["CFBundleShortVersionString"]) ?? AppL10n.text("未知"),
+            buildNumber: Self.stringValue(info["CFBundleVersion"]) ?? AppL10n.text("未知"),
             gitSHA: Self.stringValue(info["Build Git SHA"]),
             workflowName: Self.stringValue(info["Build Workflow"]),
             githubRunID: Self.stringValue(info["Build GitHub Run ID"]),
@@ -50,7 +50,7 @@ struct SettingsBuildInfo: Equatable {
 
     var shortGitSHA: String {
         guard let gitSHA, gitSHA.isEmpty == false else {
-            return "未注入"
+            return AppL10n.text("未注入")
         }
         return String(gitSHA.prefix(7))
     }
@@ -64,7 +64,7 @@ struct SettingsBuildInfo: Equatable {
         case let (_, runID?) where !runID.isEmpty:
             return "Run #\(runID)"
         default:
-            return "本地构建"
+            return AppL10n.text("本地构建")
         }
     }
 
@@ -105,45 +105,33 @@ final class DefaultNodeImageAuthorizationPresenter: NodeImageAuthorizationPresen
 }
 
 class SettingsViewController: UITableViewController {
-    private enum Section: Int, CaseIterable {
-        case reading
-        case features
-        case notifications
-        case storage
-        case debug
-        case about
+    private enum Section: CaseIterable {
         case account
+        case display
+        case browsing
+        case alerts
+        case services
+        case other
+        case logout
     }
 
-    private enum ReadingRow: Int, CaseIterable {
-        case navigationLayout
-        case categoryPreferences
-        case homeSearchEntry
-        case sortPreferences
-        case textSize
-        case signatureDisplay
-        case replyPagination
+    private enum Row {
+        case accountManagement
         case appearance
-        case imageDimming
-        // 仅在开启变暗后显示，必须保持在最后一行。
-        case imageDimmingLevel
-    }
-
-    private enum FeatureRow: Int, CaseIterable {
-        case nodeImage
-        case specialFollow
+        case textSize
+        case navigationLayout
+        case language
+        case home
+        case postsAndMessages
+        case pushNotification
         case autoCheckIn
+        case nodeImage
         case collectionCloud
         case siteVerification
         case floatingAssistant
-    }
-
-    private enum NotificationRow: Int, CaseIterable {
-        case pushNotification
-    }
-
-    private enum AccountRow: Int, CaseIterable {
-        case management
+        case cache
+        case debug
+        case about
         case logout
     }
 
@@ -156,6 +144,7 @@ class SettingsViewController: UITableViewController {
     private let nodeImageAuthorizationPresenter: NodeImageAuthorizationPresenting
     private let textSizeSettings: AppTextSizeSettings
     private let signatureDisplaySettings: PostSignatureDisplaySettings
+    private let peerReadSettings: DirectMessagePeerReadSettings
     private let replyPaginationSettings: ReplyPaginationDisplaySettings
     private let imageDimmingSettings: DetailImageDimmingSettings
     private let searchEntrySettings: PostListSearchEntrySettings
@@ -173,6 +162,7 @@ class SettingsViewController: UITableViewController {
     private var pushAuthorizationStatus: UNAuthorizationStatus = .notDetermined
     private var isLoggedIn = false
     private var isLoggingOut = false
+    private var visibleSections: [(section: Section, rows: [Row])] = []
 
     init(
         cacheManager: SettingsCacheManaging? = nil,
@@ -184,6 +174,7 @@ class SettingsViewController: UITableViewController {
         nodeImageAuthorizationPresenter: NodeImageAuthorizationPresenting? = nil,
         textSizeSettings: AppTextSizeSettings = .shared,
         signatureDisplaySettings: PostSignatureDisplaySettings = .shared,
+        peerReadSettings: DirectMessagePeerReadSettings = .shared,
         replyPaginationSettings: ReplyPaginationDisplaySettings = .shared,
         imageDimmingSettings: DetailImageDimmingSettings = .shared,
         searchEntrySettings: PostListSearchEntrySettings = .shared,
@@ -211,6 +202,7 @@ class SettingsViewController: UITableViewController {
         self.nodeImageAuthorizationPresenter = nodeImageAuthorizationPresenter ?? DefaultNodeImageAuthorizationPresenter()
         self.textSizeSettings = textSizeSettings
         self.signatureDisplaySettings = signatureDisplaySettings
+        self.peerReadSettings = peerReadSettings
         self.replyPaginationSettings = replyPaginationSettings
         self.imageDimmingSettings = imageDimmingSettings
         self.searchEntrySettings = searchEntrySettings
@@ -234,30 +226,18 @@ class SettingsViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = UIColor.systemGroupedBackground
-        title = "设置"
+        title = SettingsL10n.text("设置")
         // 黑白主题：图标等跟随 tableView 着色，不用系统蓝
         tableView.tintColor = .label
         tableView.accessibilityIdentifier = "settings-table-view"
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 72
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "SettingsCell")
+        tableView.estimatedRowHeight = 52
         NotificationCenter.default.addObserver(self, selector: #selector(cloudStatusChanged),
                                                name: CollectionFolderCloudSync.statusChanged, object: nil)
+        reloadContent()
         refreshCacheSize()
         refreshAccountState()
         refreshPushAuthorizationStatus()
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(specialFollowKeywordsDidChange(_:)),
-            name: SpecialFollowKeywordStore.didChangeNotification,
-            object: specialFollowKeywordStore
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(postCategoryPreferencesDidChange(_:)),
-            name: PostCategoryPreferenceStore.didChangeNotification,
-            object: categoryPreferenceStore
-        )
         // 字号在下一级页面里调整，返回前整表按新字号重排。
         NotificationCenter.default.addObserver(
             self, selector: #selector(appTextSizeDidChange),
@@ -266,19 +246,18 @@ class SettingsViewController: UITableViewController {
     }
 
     @objc private func appTextSizeDidChange() {
-        tableView.reloadData()
+        reloadContent()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         // 在转场开始前刷新并布局完；否则新行会按估算高度出现，在推入动画里滑到正位，看起来在跳
         UIView.performWithoutAnimation {
-            tableView.reloadSections(
-                IndexSet([Section.reading.rawValue, Section.features.rawValue]),
-                with: .none
-            )
+            reloadContent()
             tableView.layoutIfNeeded()
         }
+        // 账号管理里可以登录、切换或退出，返回时要重新读取登录状态
+        refreshAccountState()
         refreshPushAuthorizationStatus()
     }
 
@@ -286,506 +265,314 @@ class SettingsViewController: UITableViewController {
         NotificationCenter.default.removeObserver(self)
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int {
-        Section.allCases.count
+    // MARK: - 分组
+
+    /// 只保留有内容的分组；未登录且没有已保存账号时，账号和退出登录不占位。
+    /// 登录和账号状态随时会变，分组和行必须一起缓存、和表格刷新同步更新，否则单行刷新时数量对不上会崩溃。
+    private func reloadContent() {
+        visibleSections = Section.allCases
+            .map { (section: $0, rows: currentRows(in: $0)) }
+            .filter { $0.rows.isEmpty == false }
+        tableView.reloadData()
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        switch Section(rawValue: section) {
-        case .reading:
-            return ReadingRow.allCases.count - (imageDimmingSettings.isEnabled ? 0 : 1)
-        case .features:
-            return FeatureRow.allCases.count
-        case .notifications:
-            return NotificationRow.allCases.count
-        case .storage:
-            return 1
-        case .debug:
-            return 1
-        case .about:
-            return 1
+    /// 只供 reloadContent 使用；表格数据源一律读 visibleSections。
+    private func currentRows(in section: Section) -> [Row] {
+        switch section {
         case .account:
-            return visibleAccountRows.count
-        case .none:
-            return 0
+            return isLoggedIn || accountVaultStore.accounts.isEmpty == false ? [.accountManagement] : []
+        case .display:
+            return [.appearance, .textSize, .navigationLayout, .language]
+        case .browsing:
+            return [.home, .postsAndMessages]
+        case .alerts:
+            return [.pushNotification, .autoCheckIn]
+        case .services:
+            return [.nodeImage, .collectionCloud, .siteVerification, .floatingAssistant, .cache]
+        case .other:
+            return [.debug, .about]
+        case .logout:
+            return isLoggedIn ? [.logout] : []
         }
     }
 
+    private func section(at index: Int) -> Section? {
+        visibleSections.indices.contains(index) ? visibleSections[index].section : nil
+    }
+
+    private func row(at indexPath: IndexPath) -> Row? {
+        guard visibleSections.indices.contains(indexPath.section) else { return nil }
+        let rows = visibleSections[indexPath.section].rows
+        return rows.indices.contains(indexPath.row) ? rows[indexPath.row] : nil
+    }
+
+    private func reloadRow(_ row: Row) {
+        for (sectionIndex, item) in visibleSections.enumerated() {
+            guard let rowIndex = item.rows.firstIndex(of: row) else { continue }
+            tableView.reloadRows(at: [IndexPath(row: rowIndex, section: sectionIndex)], with: .none)
+            return
+        }
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        visibleSections.count
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        visibleSections.indices.contains(section) ? visibleSections[section].rows.count : 0
+    }
+
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        switch Section(rawValue: section) {
-        case .reading:
-            return "阅读"
-        case .features:
-            return "功能"
-        case .notifications:
-            return "通知"
-        case .storage:
-            return "存储"
-        case .debug:
-            return nil
-        case .about:
-            return nil
+        switch self.section(at: section) {
         case .account:
-            return visibleAccountRows.isEmpty ? nil : "账号"
-        case .none:
+            return SettingsL10n.text("账号")
+        case .display:
+            return SettingsL10n.text("显示")
+        case .browsing:
+            return SettingsL10n.text("浏览")
+        case .alerts:
+            return SettingsL10n.text("通知与签到")
+        case .services:
+            return SettingsL10n.text("数据与服务")
+        case .other:
+            return SettingsL10n.text("其他")
+        case .logout, .none:
+            return nil
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch self.section(at: section) {
+        case .alerts:
+            return SettingsL10n.text("自动签到只在打开 App 时进行，App 关闭或在后台时不会签到。")
+        case .services where CollectionFolderCloudSync.shared.isCloudSupported:
+            return UserContentL10n.text("更换 iCloud 账号后，本机分类会合入新账号。")
+        default:
             return nil
         }
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = makeCell(tableView, at: indexPath)
+        guard let row = row(at: indexPath) else { return UITableViewCell() }
+        let cell = makeCell(for: row)
         AppTypography.applyTextSize(to: cell)
         return cell
     }
 
-    private func makeCell(_ tableView: UITableView, at indexPath: IndexPath) -> UITableViewCell {
-        switch Section(rawValue: indexPath.section) {
-        case .reading:
-            return readingCell(for: indexPath)
-        case .features:
-            return featureCell(for: indexPath)
-        case .notifications:
-            return notificationCell(for: indexPath)
-        case .storage:
-            return cacheCell(for: indexPath)
-        case .debug:
-            return debugEntryCell(for: indexPath)
-        case .about:
-            return aboutCell(for: indexPath)
-        case .account:
-            let rows = visibleAccountRows
-            guard rows.indices.contains(indexPath.row) else { return UITableViewCell() }
-            switch rows[indexPath.row] {
-            case .management:
-                return accountManagementCell(for: indexPath)
-            case .logout:
-                return logoutCell(for: indexPath)
-            }
-        case .none:
-            return UITableViewCell()
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        switch Section(rawValue: indexPath.section) {
-        case .reading:
-            handleReadingSelection(at: indexPath)
-        case .features:
-            handleFeatureSelection(at: indexPath)
-        case .notifications:
-            handleNotificationSelection(at: indexPath)
-        case .storage:
-            showStorageAnalysis()
-        case .debug:
-            showDebugSettings()
-        case .about:
-            showAboutSettings()
-        case .account:
-            let rows = visibleAccountRows
-            guard rows.indices.contains(indexPath.row) else { return }
-            switch rows[indexPath.row] {
-            case .management:
-                navigationController?.pushViewController(AccountManagementViewController(vaultStore: accountVaultStore), animated: true)
-            case .logout:
-                guard isLoggedIn else { return }
-                confirmLogout()
-            }
-        case .none:
-            break
-        }
-    }
-
-    private var visibleAccountRows: [AccountRow] {
-        var rows: [AccountRow] = []
-        if isLoggedIn || accountVaultStore.accounts.isEmpty == false {
-            rows.append(.management)
-        }
-        if isLoggedIn {
-            rows.append(.logout)
-        }
-        return rows
-    }
-
-    private func cacheCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "缓存管理"
-        cell.detailTextLabel?.text = cacheDetailText
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-clear-cache-cell"
-
-        return cell
-    }
-
-    private func readingCell(for indexPath: IndexPath) -> UITableViewCell {
-        switch ReadingRow(rawValue: indexPath.row) {
-        case .navigationLayout:
-            return navigationLayoutCell()
-        case .categoryPreferences:
-            return categoryPreferencesCell(for: indexPath)
-        case .homeSearchEntry:
-            return homeSearchEntryCell(for: indexPath)
-        case .sortPreferences:
-            return sortPreferencesCell()
-        case .textSize:
-            return textSizeCell(for: indexPath)
-        case .signatureDisplay:
-            return signatureDisplayCell(for: indexPath)
-        case .replyPagination:
-            return replyPaginationCell()
+    private func makeCell(for row: Row) -> UITableViewCell {
+        switch row {
+        case .accountManagement:
+            let count = accountVaultStore.accounts.count
+            return SettingsCells.disclosure(
+                AccountsL10n.text("账号管理"),
+                value: count > 0 ? AccountsL10n.format("%d 个账号", count) : AccountsL10n.text("未保存"),
+                symbol: "person.2",
+                identifier: "settings-account-management-cell"
+            )
         case .appearance:
-            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-            var content = cell.defaultContentConfiguration()
-            content.text = NSLocalizedString("appearance.title", comment: "")
-            content.secondaryText = AppAppearance.saved().title
-            content.image = UIImage(systemName: "circle.lefthalf.filled")
-            cell.contentConfiguration = content
-            cell.accessoryType = .disclosureIndicator
-            cell.accessibilityIdentifier = "settings-appearance-cell"
-            return cell
-        case .imageDimming:
-            return imageDimmingCell()
-        case .imageDimmingLevel:
-            return imageDimmingLevelCell()
-        case .none:
-            return UITableViewCell()
-        }
-    }
-
-    private func featureCell(for indexPath: IndexPath) -> UITableViewCell {
-        switch FeatureRow(rawValue: indexPath.row) {
-        case .floatingAssistant:
-            return floatingAssistantCell()
-        case .nodeImage:
-            return nodeImageAuthorizationCell(for: indexPath)
-        case .specialFollow:
-            return specialFollowCell(for: indexPath)
+            return SettingsCells.disclosure(
+                NSLocalizedString("appearance.title", comment: ""),
+                value: AppAppearance.saved().title,
+                symbol: "circle.lefthalf.filled",
+                identifier: "settings-appearance-cell"
+            )
+        case .textSize:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("字体大小"),
+                value: textSizeSettings.displayText,
+                symbol: "textformat.size",
+                identifier: "settings-text-size-cell"
+            )
+        case .navigationLayout:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("界面布局"),
+                value: AppNavigationLayoutSettings.shared.layout.title,
+                symbol: "rectangle.split.3x1",
+                identifier: "settings-navigation-layout-cell"
+            )
+        case .language:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("语言"),
+                value: AppLanguage.saved().title,
+                symbol: "globe",
+                identifier: "settings-language-cell"
+            )
+        case .home:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("首页"),
+                symbol: "house",
+                identifier: "settings-home-cell"
+            )
+        case .postsAndMessages:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("帖子与私信"),
+                symbol: "text.bubble",
+                identifier: "settings-posts-messages-cell"
+            )
+        case .pushNotification:
+            return SettingsCells.disclosure(
+                PushNotificationSettingsCopy.title,
+                value: PushNotificationSettingsCopy.listSummary(
+                    for: pushAuthorizationStatus,
+                    directConfigured: DirectPushChannel.allCases.contains { DirectPushStore.shared.configuration($0)?.enabled == true }
+                ),
+                symbol: "bell",
+                identifier: "settings-push-notification-cell"
+            )
         case .autoCheckIn:
-            return autoCheckInCell(for: indexPath)
+            return SettingsCells.disclosure(
+                SettingsL10n.text("自动签到 Beta"),
+                value: autoCheckInSummaryProvider(),
+                symbol: "checkmark.circle",
+                identifier: "settings-auto-check-in-cell"
+            )
+        case .nodeImage:
+            // photo.badge.plus 从 iOS 17 起才有
+            let symbol: String
+            if #available(iOS 17, *) { symbol = "photo.badge.plus" } else { symbol = "photo" }
+            return SettingsCells.disclosure(
+                SettingsL10n.text("NodeImage 图床"),
+                value: SettingsL10n.text(hasNodeImageAuthorization ? "已授权" : "未授权"),
+                symbol: symbol,
+                identifier: "settings-nodeimage-authorization-cell"
+            )
         case .collectionCloud:
             return collectionCloudCell()
         case .siteVerification:
-            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-            cell.textLabel?.text = "手动站点验证"
-            cell.detailTextLabel?.text = "完成 Cloudflare 验证并同步当前登录会话"
-            cell.detailTextLabel?.textColor = .secondaryLabel
-            cell.detailTextLabel?.numberOfLines = 0
-            cell.imageView?.image = UIImage(systemName: "checkmark.shield")
+            let cell = SettingsCells.make(
+                "手动站点验证",
+                detail: "完成 Cloudflare 验证并同步当前登录会话",
+                symbol: "checkmark.shield",
+                identifier: "settings-site-verification-cell"
+            )
             cell.accessoryType = .disclosureIndicator
-            cell.accessibilityIdentifier = "settings-site-verification-cell"
             return cell
-        case .none:
-            return UITableViewCell()
+        case .floatingAssistant:
+            return SettingsCells.toggle(
+                ChatAssistantText.text("floatingAssistantSettingTitle"),
+                detail: ChatAssistantText.text("floatingAssistantSettingSubtitle"),
+                symbol: "sparkles",
+                isOn: FloatingAssistantSettings.shared.isFloatingOrbEnabled,
+                identifier: "settings-floating-assistant-cell",
+                switchIdentifier: "settings-floating-assistant-switch"
+            ) { FloatingAssistantSettings.shared.isFloatingOrbEnabled = $0 }
+        case .cache:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("缓存管理"),
+                value: cacheDetailText,
+                symbol: "internaldrive",
+                identifier: "settings-clear-cache-cell"
+            )
+        case .debug:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("调试"),
+                symbol: "hammer",
+                identifier: "settings-debug-cell"
+            )
+        case .about:
+            return SettingsCells.disclosure(
+                SettingsL10n.text("关于"),
+                symbol: "info.circle",
+                identifier: "settings-about-cell"
+            )
+        case .logout:
+            return logoutCell()
         }
     }
 
     private func collectionCloudCell() -> UITableViewCell {
         let sync = CollectionFolderCloudSync.shared
         let supported = sync.isCloudSupported
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        var content = cell.defaultContentConfiguration()
-        content.text = UserContentL10n.text("iCloud 同步收藏分类")
-        if supported {
-            content.secondaryText = [UserContentL10n.text("更换 iCloud 账号后，本机分类会合入新账号。"), sync.status].compactMap { $0 }.joined(separator: "\n")
-        } else {
-            content.secondaryText = UserContentL10n.text("此构建未启用 iCloud")
+        return SettingsCells.toggle(
+            UserContentL10n.text("iCloud 同步收藏分类"),
+            detail: supported ? sync.status : UserContentL10n.text("此构建未启用 iCloud"),
+            symbol: "icloud",
+            isOn: sync.enabled,
+            isEnabled: supported,
+            identifier: "settings-collection-cloud-cell",
+            switchIdentifier: "collection-cloud-switch"
+        ) { sync.setEnabled($0) }
+    }
+
+    private func logoutCell() -> UITableViewCell {
+        let cell = SettingsCells.make(
+            SettingsL10n.text(isLoggingOut ? "正在退出登录..." : "退出登录"),
+            symbol: nil,
+            identifier: "settings-logout-cell"
+        )
+        if var content = cell.contentConfiguration as? UIListContentConfiguration {
+            content.textProperties.color = .systemRed
+            content.textProperties.alignment = .center
+            cell.contentConfiguration = content
         }
-        content.secondaryTextProperties.numberOfLines = 0
-        cell.contentConfiguration = content
-        cell.selectionStyle = .none
-        let toggle = UISwitch()
-        toggle.isOn = sync.enabled
-        toggle.isEnabled = supported
-        toggle.accessibilityLabel = content.text
-        toggle.accessibilityIdentifier = "collection-cloud-switch"
-        toggle.addAction(UIAction { [weak toggle] _ in
-            if let toggle { sync.setEnabled(toggle.isOn) }
-        }, for: .valueChanged)
-        cell.accessoryView = toggle
+        cell.selectionStyle = isLoggingOut ? .none : .default
+        cell.isUserInteractionEnabled = !isLoggingOut
         return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        switch row(at: indexPath) {
+        case .accountManagement:
+            push(AccountManagementViewController(vaultStore: accountVaultStore))
+        case .appearance:
+            push(AppearanceSettingsViewController(imageDimmingSettings: imageDimmingSettings))
+        case .textSize:
+            push(SettingsTextSizeViewController(textSizeSettings: textSizeSettings))
+        case .navigationLayout:
+            push(LayoutChooserViewController(mode: .settings))
+        case .language:
+            push(LanguageSettingsViewController())
+        case .home:
+            push(SettingsHomeViewController(
+                searchEntrySettings: searchEntrySettings,
+                sortPreferenceStore: sortPreferenceStore,
+                categoryPreferenceStore: categoryPreferenceStore,
+                specialFollowKeywordStore: specialFollowKeywordStore
+            ))
+        case .postsAndMessages:
+            push(SettingsPostsMessagesViewController(
+                signatureDisplaySettings: signatureDisplaySettings,
+                replyPaginationSettings: replyPaginationSettings,
+                peerReadSettings: peerReadSettings
+            ))
+        case .pushNotification:
+            push(PushNotificationSettingsViewController())
+        case .autoCheckIn:
+            push(autoCheckInSettingsViewControllerFactory())
+        case .nodeImage:
+            handleNodeImageAuthorizationSelection()
+        case .siteVerification:
+            SiteVerificationCoordinator.shared.present(from: self)
+        case .cache:
+            push(StorageAnalysisViewController(
+                cacheManager: cacheManager,
+                confirmsActionsImmediately: confirmsActionsImmediately,
+                onCacheCleared: { [weak self] in self?.refreshCacheSize() }
+            ))
+        case .debug:
+            push(SettingsDebugViewController(onLogFile: onLogFile, onDetailTest: onDetailTest))
+        case .about:
+            push(SettingsAboutViewController(buildInfo: buildInfo))
+        case .logout:
+            guard isLoggedIn else { return }
+            confirmLogout()
+        case .collectionCloud, .floatingAssistant, .none:
+            break
+        }
+    }
+
+    private func push(_ viewController: UIViewController) {
+        navigationController?.pushViewController(viewController, animated: true)
     }
 
     @objc private func cloudStatusChanged() {
-        let index = IndexPath(row: FeatureRow.collectionCloud.rawValue, section: Section.features.rawValue)
-        if tableView.indexPathsForVisibleRows?.contains(index) == true {
-            tableView.reloadRows(at: [index], with: .none)
-        }
-    }
-
-    private func notificationCell(for indexPath: IndexPath) -> UITableViewCell {
-        switch NotificationRow(rawValue: indexPath.row) {
-        case .pushNotification:
-            return pushNotificationCell(for: indexPath)
-        case .none:
-            return UITableViewCell()
-        }
-    }
-
-    private func nodeImageAuthorizationCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        if hasNodeImageAuthorization {
-            cell.textLabel?.text = "取消 NodeImage 授权"
-            cell.textLabel?.textColor = .systemRed
-            cell.imageView?.image = UIImage(systemName: "xmark.circle")
-            cell.imageView?.tintColor = .systemRed
-            cell.accessoryType = .none
-        } else {
-            cell.textLabel?.text = "NodeImage 授权"
-            cell.imageView?.image = UIImage(systemName: "photo.badge.plus")
-            cell.accessoryType = .disclosureIndicator
-        }
-        cell.accessibilityIdentifier = "settings-nodeimage-authorization-cell"
-
-        return cell
-    }
-
-    private func signatureDisplayCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "显示帖子签名"
-        cell.imageView?.image = UIImage(systemName: "signature")
-        let signatureSwitch = UISwitch()
-        signatureSwitch.isOn = signatureDisplaySettings.showsSignatures
-        signatureSwitch.accessibilityIdentifier = "settings-post-signature-switch"
-        signatureSwitch.addTarget(self, action: #selector(signatureDisplaySwitchChanged(_:)), for: .valueChanged)
-        cell.accessoryView = signatureSwitch
-        cell.selectionStyle = .none
-        cell.accessibilityIdentifier = "settings-post-signature-cell"
-
-        return cell
-    }
-
-    private func replyPaginationCell() -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "主帖下方显示回复页码"
-        cell.imageView?.image = UIImage(systemName: "list.number")
-        let paginationSwitch = UISwitch()
-        paginationSwitch.isOn = replyPaginationSettings.showsInlineBar
-        paginationSwitch.accessibilityIdentifier = "settings-reply-pagination-switch"
-        paginationSwitch.addTarget(self, action: #selector(replyPaginationSwitchChanged(_:)), for: .valueChanged)
-        cell.accessoryView = paginationSwitch
-        cell.selectionStyle = .none
-        cell.accessibilityIdentifier = "settings-reply-pagination-cell"
-
-        return cell
-    }
-
-    private func imageDimmingCell() -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "深色模式图片变暗"
-        cell.imageView?.image = UIImage(systemName: "moon")
-        let dimmingSwitch = UISwitch()
-        dimmingSwitch.isOn = imageDimmingSettings.isEnabled
-        dimmingSwitch.accessibilityLabel = "深色模式图片变暗"
-        dimmingSwitch.accessibilityIdentifier = "settings-image-dimming-switch"
-        dimmingSwitch.addTarget(self, action: #selector(imageDimmingSwitchChanged(_:)), for: .valueChanged)
-        cell.accessoryView = dimmingSwitch
-        cell.selectionStyle = .none
-        cell.accessibilityIdentifier = "settings-image-dimming-cell"
-
-        return cell
-    }
-
-    private func imageDimmingLevelCell() -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "变暗程度"
-        let levels = DetailImageDimmingSettings.Level.allCases
-        let control = UISegmentedControl(items: levels.map(\.title))
-        control.selectedSegmentIndex = levels.firstIndex(of: imageDimmingSettings.level) ?? UISegmentedControl.noSegment
-        control.accessibilityLabel = "变暗程度"
-        control.accessibilityIdentifier = "settings-image-dimming-level-control"
-        control.addTarget(self, action: #selector(imageDimmingLevelChanged(_:)), for: .valueChanged)
-        control.sizeToFit()
-        cell.accessoryView = control
-        cell.selectionStyle = .none
-        cell.accessibilityIdentifier = "settings-image-dimming-level-cell"
-
-        return cell
-    }
-
-    @objc private func imageDimmingSwitchChanged(_ sender: UISwitch) {
-        imageDimmingSettings.setEnabled(sender.isOn)
-        let levelIndexPath = IndexPath(row: ReadingRow.imageDimmingLevel.rawValue, section: Section.reading.rawValue)
-        if sender.isOn {
-            tableView.insertRows(at: [levelIndexPath], with: .fade)
-        } else {
-            tableView.deleteRows(at: [levelIndexPath], with: .fade)
-        }
-    }
-
-    @objc private func imageDimmingLevelChanged(_ sender: UISegmentedControl) {
-        let levels = DetailImageDimmingSettings.Level.allCases
-        guard levels.indices.contains(sender.selectedSegmentIndex) else { return }
-        imageDimmingSettings.setLevel(levels[sender.selectedSegmentIndex])
-    }
-
-    private func homeSearchEntryCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "首页搜索入口"
-        cell.imageView?.image = UIImage(systemName: "magnifyingglass")
-        let searchEntrySwitch = UISwitch()
-        searchEntrySwitch.isOn = searchEntrySettings.showsTopSearchEntry
-        searchEntrySwitch.accessibilityIdentifier = "settings-home-search-entry-switch"
-        searchEntrySwitch.addTarget(self, action: #selector(homeSearchEntrySwitchChanged(_:)), for: .valueChanged)
-        cell.accessoryView = searchEntrySwitch
-        cell.selectionStyle = .none
-        cell.accessibilityIdentifier = "settings-home-search-entry-cell"
-
-        return cell
-    }
-
-    private func sortPreferencesCell() -> UITableViewCell {
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = NSLocalizedString("sort.title", tableName: "PostList", comment: "")
-        cell.detailTextLabel?.text = sortPreferenceStore.sortMode.accessibilityTitle
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.imageView?.image = UIImage(systemName: "arrow.up.arrow.down")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-post-list-sort-cell"
-        return cell
-    }
-
-    private func navigationLayoutCell() -> UITableViewCell {
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "界面布局"
-        cell.detailTextLabel?.text = AppNavigationLayoutSettings.shared.layout.title
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.imageView?.image = UIImage(systemName: "rectangle.split.3x1")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-navigation-layout-cell"
-
-        return cell
-    }
-
-    private func categoryPreferencesCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "首页分类"
-        cell.detailTextLabel?.text = categoryPreferenceDetailText
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.detailTextLabel?.numberOfLines = 2
-        cell.imageView?.image = UIImage(systemName: "list.bullet.rectangle")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-post-category-preferences-cell"
-
-        return cell
-    }
-
-    private func textSizeCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "字体大小"
-        cell.detailTextLabel?.text = textSizeSettings.displayText
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.imageView?.image = UIImage(systemName: "textformat.size")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-text-size-cell"
-
-        return cell
-    }
-
-    private func specialFollowCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "特别关注"
-        cell.detailTextLabel?.text = specialFollowDetailText
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.detailTextLabel?.numberOfLines = 2
-        cell.imageView?.image = UIImage(systemName: "star.circle")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-special-follow-cell"
-
-        return cell
-    }
-
-    private func autoCheckInCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "自动签到"
-        cell.detailTextLabel?.text = "Beta · \(autoCheckInSummaryProvider())"
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.imageView?.image = UIImage(systemName: "checkmark.circle")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-auto-check-in-cell"
-
-        return cell
-    }
-
-    private func pushNotificationCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "推送通知"
-        cell.detailTextLabel?.text = PushNotificationSettingsCopy.listSummary(for: pushAuthorizationStatus, directConfigured: DirectPushChannel.allCases.contains { DirectPushStore.shared.configuration($0)?.enabled == true })
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.imageView?.image = UIImage(systemName: "bell")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-push-notification-cell"
-
-        return cell
-    }
-
-    private func accountManagementCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = AccountsL10n.text("账号管理")
-        let count = accountVaultStore.accounts.count
-        cell.detailTextLabel?.text = count > 0
-            ? AccountsL10n.format("%d 个账号", count)
-            : AccountsL10n.text("未保存")
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.imageView?.image = UIImage(systemName: "person.2")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-account-management-cell"
-
-        return cell
-    }
-
-    private func logoutCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = isLoggingOut ? "正在退出登录..." : "退出登录"
-        cell.textLabel?.textColor = .systemRed
-        cell.textLabel?.textAlignment = .center
-        cell.selectionStyle = isLoggingOut ? .none : .default
-        cell.isUserInteractionEnabled = !isLoggingOut
-        cell.accessibilityIdentifier = "settings-logout-cell"
-
-        return cell
-    }
-
-    private func aboutCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "关于"
-        cell.imageView?.image = UIImage(systemName: "info.circle")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-about-cell"
-
-        return cell
-    }
-
-    private func debugEntryCell(for indexPath: IndexPath) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = "调试"
-        cell.imageView?.image = UIImage(systemName: "hammer")
-        cell.accessoryType = .disclosureIndicator
-        cell.accessibilityIdentifier = "settings-debug-cell"
-
-        return cell
+        reloadRow(.collectionCloud)
     }
 
     private var cacheDetailText: String {
         guard let cacheByteSize else {
-            return "计算中"
+            return SettingsL10n.text("计算中")
         }
         return ByteCountFormatter.string(fromByteCount: Int64(cacheByteSize), countStyle: .file)
     }
@@ -794,33 +581,11 @@ class SettingsViewController: UITableViewController {
         nodeImageAPIKeyStore.apiKey()?.isEmpty == false
     }
 
-    private var specialFollowDetailText: String {
-        let count = specialFollowKeywordStore.count
-        guard count > 0 else {
-            return "帖子列表关键字高亮展示"
-        }
-        return "帖子列表关键字高亮展示 · \(count) 个"
-    }
-
-    private var categoryPreferenceDetailText: String {
-        let visible = categoryPreferenceStore.visibleCategoryItems
-        let hiddenCount = categoryPreferenceStore.hiddenCategoryItems.count
-        guard hiddenCount == 0 else {
-            return "显示 \(visible.count) 个，隐藏 \(hiddenCount) 个"
-        }
-
-        let prefix = visible.prefix(3).map(\.title).joined(separator: "、")
-        if visible.count > 3 {
-            return "\(prefix)等 \(visible.count) 个"
-        }
-        return prefix
-    }
-
     private func refreshCacheSize() {
         Task { @MainActor [weak self] in
             guard let self else { return }
             cacheByteSize = await cacheManager.cacheByteSize()
-            tableView.reloadSections(IndexSet(integer: Section.storage.rawValue), with: .none)
+            reloadRow(.cache)
         }
     }
 
@@ -828,7 +593,7 @@ class SettingsViewController: UITableViewController {
         Task { @MainActor [weak self] in
             guard let self else { return }
             pushAuthorizationStatus = await pushAuthorizationStatusProvider()
-            tableView.reloadSections(IndexSet(integer: Section.notifications.rawValue), with: .none)
+            reloadRow(.pushNotification)
         }
     }
 
@@ -836,64 +601,11 @@ class SettingsViewController: UITableViewController {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let snapshot = await currentAccountStore.snapshot()
-            isLoggedIn = snapshot?.account.isLoggedIn == true
-            tableView.reloadSections(IndexSet(integer: Section.account.rawValue), with: .none)
+            let loggedIn = snapshot?.account.isLoggedIn == true
+            guard loggedIn != isLoggedIn else { return }
+            isLoggedIn = loggedIn
+            reloadContent()
         }
-    }
-
-    private func handleFeatureSelection(at indexPath: IndexPath) {
-        switch FeatureRow(rawValue: indexPath.row) {
-        case .floatingAssistant:
-            break
-        case .nodeImage:
-            handleNodeImageAuthorizationSelection()
-        case .specialFollow:
-            showSpecialFollowKeywords()
-        case .autoCheckIn:
-            showAutoCheckInSettings()
-        case .siteVerification:
-            SiteVerificationCoordinator.shared.present(from: self)
-        case .collectionCloud, .none:
-            break
-        }
-    }
-
-    private func handleNotificationSelection(at indexPath: IndexPath) {
-        switch NotificationRow(rawValue: indexPath.row) {
-        case .pushNotification:
-            showPushNotificationSettings()
-        case .none:
-            break
-        }
-    }
-
-    private func handleReadingSelection(at indexPath: IndexPath) {
-        switch ReadingRow(rawValue: indexPath.row) {
-        case .navigationLayout:
-            navigationController?.pushViewController(LayoutChooserViewController(mode: .settings), animated: true)
-        case .categoryPreferences:
-            showPostCategoryPreferences()
-        case .sortPreferences:
-            navigationController?.pushViewController(
-                PostListSortSettingsViewController(store: sortPreferenceStore),
-                animated: true
-            )
-        case .textSize:
-            showTextSizeSettings()
-        case .appearance:
-            navigationController?.pushViewController(AppearanceSettingsViewController(style: .insetGrouped), animated: true)
-        case .homeSearchEntry, .signatureDisplay, .replyPagination, .imageDimming, .imageDimmingLevel, .none:
-            break
-        }
-    }
-
-    private func showStorageAnalysis() {
-        let viewController = StorageAnalysisViewController(
-            cacheManager: cacheManager,
-            confirmsActionsImmediately: confirmsActionsImmediately,
-            onCacheCleared: { [weak self] in self?.refreshCacheSize() }
-        )
-        navigationController?.pushViewController(viewController, animated: true)
     }
 
     private func handleNodeImageAuthorizationSelection() {
@@ -904,42 +616,6 @@ class SettingsViewController: UITableViewController {
         }
     }
 
-    private func showSpecialFollowKeywords() {
-        let viewController = SpecialFollowKeywordsViewController(store: specialFollowKeywordStore)
-        navigationController?.pushViewController(viewController, animated: true)
-    }
-
-    private func showPostCategoryPreferences() {
-        let viewController = PostCategoryPreferencesViewController(store: categoryPreferenceStore)
-        navigationController?.pushViewController(viewController, animated: true)
-    }
-
-    private func showTextSizeSettings() {
-        let viewController = SettingsTextSizeViewController(textSizeSettings: textSizeSettings)
-        navigationController?.pushViewController(viewController, animated: true)
-    }
-
-    private func showAutoCheckInSettings() {
-        navigationController?.pushViewController(autoCheckInSettingsViewControllerFactory(), animated: true)
-    }
-
-    private func showPushNotificationSettings() {
-        navigationController?.pushViewController(PushNotificationSettingsViewController(), animated: true)
-    }
-
-    private func showAboutSettings() {
-        let viewController = SettingsAboutViewController(buildInfo: buildInfo)
-        navigationController?.pushViewController(viewController, animated: true)
-    }
-
-    private func showDebugSettings() {
-        let viewController = SettingsDebugViewController(
-            onLogFile: onLogFile,
-            onDetailTest: onDetailTest
-        )
-        navigationController?.pushViewController(viewController, animated: true)
-    }
-
     private func confirmCancelNodeImageAuthorization() {
         guard !confirmsActionsImmediately else {
             performCancelNodeImageAuthorization()
@@ -947,12 +623,12 @@ class SettingsViewController: UITableViewController {
         }
 
         let alert = UIAlertController(
-            title: "取消 NodeImage 授权",
-            message: "将清除本机保存的 NodeImage API Key，不会退出 NodeSeek。",
+            title: SettingsL10n.text("取消 NodeImage 授权"),
+            message: SettingsL10n.text("将清除本机保存的 NodeImage API Key，不会退出 NodeSeek。"),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "取消授权", style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: SettingsL10n.text("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: SettingsL10n.text("取消授权"), style: .destructive) { [weak self] _ in
             self?.performCancelNodeImageAuthorization()
         })
         present(alert, animated: true)
@@ -960,15 +636,15 @@ class SettingsViewController: UITableViewController {
 
     private func performCancelNodeImageAuthorization() {
         nodeImageAPIKeyStore.clear()
-        tableView.reloadSections(IndexSet(integer: Section.features.rawValue), with: .none)
-        showAlert(title: "已取消 NodeImage 授权", message: "之后上传图片时需要重新授权。")
+        reloadRow(.nodeImage)
+        showAlert(title: SettingsL10n.text("已取消 NodeImage 授权"), message: SettingsL10n.text("之后上传图片时需要重新授权。"))
     }
 
     private func presentNodeImageAuthorization() {
         nodeImageAuthorizationPresenter.presentAuthorization(from: self) { [weak self] apiKey in
             guard let self else { return }
             nodeImageAPIKeyStore.save(apiKey: apiKey)
-            tableView.reloadSections(IndexSet(integer: Section.features.rawValue), with: .none)
+            reloadRow(.nodeImage)
         }
     }
 
@@ -980,69 +656,26 @@ class SettingsViewController: UITableViewController {
         }
 
         let alert = UIAlertController(
-            title: "退出登录",
-            message: "将清除 NodeSeek 登录 Cookie 和本地账号状态。",
+            title: SettingsL10n.text("退出登录"),
+            message: SettingsL10n.text("将清除 NodeSeek 登录 Cookie 和本地账号状态。"),
             preferredStyle: .alert
         )
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "退出登录", style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: SettingsL10n.text("取消"), style: .cancel))
+        alert.addAction(UIAlertAction(title: SettingsL10n.text("退出登录"), style: .destructive) { [weak self] _ in
             self?.performLogout()
         })
         present(alert, animated: true)
     }
 
-    @objc private func signatureDisplaySwitchChanged(_ sender: UISwitch) {
-        signatureDisplaySettings.setShowsSignatures(sender.isOn)
-    }
-
-    @objc private func replyPaginationSwitchChanged(_ sender: UISwitch) {
-        replyPaginationSettings.setShowsInlineBar(sender.isOn)
-    }
-
-    @objc private func homeSearchEntrySwitchChanged(_ sender: UISwitch) {
-        searchEntrySettings.setShowsTopSearchEntry(sender.isOn)
-    }
-
-    private func floatingAssistantCell() -> UITableViewCell {
-        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
-        cell.textLabel?.textColor = ReadingColors.text
-        cell.textLabel?.text = ChatAssistantText.text("floatingAssistantSettingTitle")
-        cell.detailTextLabel?.text = ChatAssistantText.text("floatingAssistantSettingSubtitle")
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.detailTextLabel?.numberOfLines = 0
-        cell.imageView?.image = UIImage(systemName: "sparkles")
-        let toggle = UISwitch()
-        toggle.isOn = FloatingAssistantSettings.shared.isFloatingOrbEnabled
-        toggle.accessibilityIdentifier = "settings-floating-assistant-switch"
-        toggle.addTarget(self, action: #selector(floatingAssistantSwitchChanged(_:)), for: .valueChanged)
-        cell.accessoryView = toggle
-        cell.selectionStyle = .none
-        cell.accessibilityIdentifier = "settings-floating-assistant-cell"
-        return cell
-    }
-
-    @objc private func floatingAssistantSwitchChanged(_ sender: UISwitch) {
-        FloatingAssistantSettings.shared.isFloatingOrbEnabled = sender.isOn
-    }
-
-    @objc private func specialFollowKeywordsDidChange(_ notification: Notification) {
-        tableView.reloadSections(IndexSet(integer: Section.features.rawValue), with: .none)
-    }
-
-    @objc private func postCategoryPreferencesDidChange(_ notification: Notification) {
-        let indexPath = IndexPath(row: ReadingRow.categoryPreferences.rawValue, section: Section.reading.rawValue)
-        tableView.reloadRows(at: [indexPath], with: .none)
-    }
-
     private func performLogout() {
         isLoggingOut = true
-        tableView.reloadRows(at: [IndexPath(row: 0, section: Section.account.rawValue)], with: .none)
+        reloadRow(.logout)
         Task { @MainActor [weak self] in
             guard let self else { return }
             await sessionManager.logout()
             isLoggingOut = false
             isLoggedIn = false
-            tableView.reloadSections(IndexSet(integer: Section.account.rawValue), with: .none)
+            reloadContent()
             onLogout()
             navigationController?.popViewController(animated: true)
         }
@@ -1051,7 +684,7 @@ class SettingsViewController: UITableViewController {
     private func showAlert(title: String, message: String) {
         guard !confirmsActionsImmediately else { return }
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "确定", style: .default))
+        alert.addAction(UIAlertAction(title: SettingsL10n.text("确定"), style: .default))
         present(alert, animated: true)
     }
 }
@@ -1076,7 +709,7 @@ final class SettingsTextSizeViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = UIColor.systemGroupedBackground
-        title = "字体大小"
+        title = SettingsL10n.text("字体大小")
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 72
         tableView.accessibilityIdentifier = "settings-text-size-table-view"
@@ -1167,7 +800,7 @@ final class SettingsAboutViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = UIColor.systemGroupedBackground
-        title = "关于"
+        title = SettingsL10n.text("关于")
         tableView.accessibilityIdentifier = "settings-about-table-view"
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 56
@@ -1193,11 +826,11 @@ final class SettingsAboutViewController: UITableViewController {
         cell.detailTextLabel?.numberOfLines = usesSubtitle ? 2 : 1
         switch row {
         case .appVersion:
-            cell.textLabel?.text = "版本"
+            cell.textLabel?.text = AppL10n.text("版本")
             cell.detailTextLabel?.text = buildInfo.appVersion
             cell.accessibilityIdentifier = "settings-version-cell"
         case .whatsNew:
-            cell.textLabel?.text = "新功能"
+            cell.textLabel?.text = AppL10n.text("新功能")
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
             cell.accessibilityIdentifier = "settings-whats-new-cell"
@@ -1210,7 +843,7 @@ final class SettingsAboutViewController: UITableViewController {
             cell.detailTextLabel?.text = buildInfo.shortGitSHA
             cell.accessibilityIdentifier = "settings-git-sha-cell"
         case .repository:
-            cell.textLabel?.text = "仓库"
+            cell.textLabel?.text = AppL10n.text("仓库")
             cell.detailTextLabel?.text = repositoryURL.absoluteString
             cell.accessoryType = .disclosureIndicator
             cell.selectionStyle = .default
@@ -1223,7 +856,7 @@ final class SettingsAboutViewController: UITableViewController {
             cell.accessibilityIdentifier = "settings-workflow-cell"
         case .githubURL:
             cell.textLabel?.text = "GitHub"
-            cell.detailTextLabel?.text = buildInfo.githubRunURL?.absoluteString ?? "未注入"
+            cell.detailTextLabel?.text = buildInfo.githubRunURL?.absoluteString ?? AppL10n.text("未注入")
             cell.accessibilityIdentifier = "settings-github-run-url-cell"
         case .none:
             break
@@ -1293,7 +926,7 @@ final class SettingsDebugViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = UIColor.systemGroupedBackground
-        title = "调试"
+        title = SettingsL10n.text("调试")
         // 黑白主题：图标等跟随 tableView 着色，不用系统蓝
         tableView.tintColor = .label
         tableView.accessibilityIdentifier = "settings-debug-table-view"
@@ -1314,7 +947,7 @@ final class SettingsDebugViewController: UITableViewController {
         cell.textLabel?.textColor = ReadingColors.text
         switch Row.visibleRows[indexPath.row] {
         case .fileLogging:
-            cell.textLabel?.text = "记录日志"
+            cell.textLabel?.text = AppL10n.text("记录日志")
             let loggingSwitch = UISwitch()
             loggingSwitch.isOn = NodeSeekDebugConfig.enableFileLogging
             loggingSwitch.accessibilityIdentifier = "settings-file-logging-switch"
@@ -1324,11 +957,11 @@ final class SettingsDebugViewController: UITableViewController {
             cell.accessibilityIdentifier = "settings-file-logging-cell"
             return cell
         case .logFile:
-            cell.textLabel?.text = "日志文件"
+            cell.textLabel?.text = AppL10n.text("日志文件")
             cell.imageView?.image = UIImage(systemName: "doc.text")
             cell.accessibilityIdentifier = "settings-log-file-cell"
         case .detailTest:
-            cell.textLabel?.text = "详情测试"
+            cell.textLabel?.text = AppL10n.text("详情测试")
             cell.imageView?.image = UIImage(systemName: "doc.text.magnifyingglass")
             cell.accessibilityIdentifier = "settings-detail-test-cell"
         #if DEBUG
@@ -1337,11 +970,11 @@ final class SettingsDebugViewController: UITableViewController {
             cell.imageView?.image = UIImage(systemName: "photo")
             cell.accessibilityIdentifier = "settings-five-floor-image-cell"
         case .debugLinks:
-            cell.textLabel?.text = "调试链接"
+            cell.textLabel?.text = AppL10n.text("调试链接")
             cell.imageView?.image = UIImage(systemName: "link")
             cell.accessibilityIdentifier = "settings-debug-links-cell"
         case .cloneAccountForTesting:
-            cell.textLabel?.text = "克隆当前账号为测试分身"
+            cell.textLabel?.text = AppL10n.text("克隆当前账号为测试分身")
             cell.imageView?.image = UIImage(systemName: "person.2.badge.gearshape")
             cell.accessibilityIdentifier = "settings-clone-account-cell"
         #endif
@@ -1406,7 +1039,7 @@ final class PostDetailDebugLinksViewController: UITableViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         tableView.backgroundColor = UIColor.systemGroupedBackground
-        title = "调试链接"
+        title = AppL10n.text("调试链接")
         tableView.accessibilityIdentifier = "post-detail-debug-links-table-view"
         var actions = [UIAction(title: "TextKit") { [weak self] _ in
             self?.navigationController?.pushViewController(DetailMarkdownPrototypeController.demo(), animated: true)

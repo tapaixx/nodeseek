@@ -10,12 +10,18 @@ final class PostListHostViewController: UIViewController {
 
     private let presenter: PostListHostPresenterProtocol
     private let listView: PostListView
+    var onListAppear: ((UIScrollView) -> Void)?
     /// 再次点按 Tab 刷新时弹出的加载提示，刷新结束时收起。
     private weak var tabRefreshToast: UIView?
 
     var onListScroll: ((UIScrollView) -> Void)? {
         get { listView.onScroll }
         set { listView.onScroll = newValue }
+    }
+
+    var onEndDragging: ((CGFloat) -> Void)? {
+        get { listView.onEndDragging }
+        set { listView.onEndDragging = newValue }
     }
 
     init(
@@ -56,6 +62,11 @@ final class PostListHostViewController: UIViewController {
         if presenter.syncSortModeWithPreference() {
             listView.scrollToTop(animated: false)
         }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        onListAppear?(listView.scrollView)
     }
 
     var currentSortMode: PostListSortMode {
@@ -138,7 +149,7 @@ extension PostListHostViewController: PostListHostViewProtocol {
     func showTabRefreshLoading() {
         listView.playRefreshFeedback()
         // 时长只是兜底，正常由刷新结束时收起
-        tabRefreshToast = BottomToast.show("正在刷新…", style: .progress, in: view, duration: 15)
+        tabRefreshToast = BottomToast.show(AppL10n.text("正在刷新…"), style: .progress, in: view, duration: 15)
     }
 
     func hideTabRefreshLoading(failureMessage: String?) {

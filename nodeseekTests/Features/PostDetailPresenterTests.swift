@@ -10,6 +10,53 @@ import UIKit
 
 @MainActor
 struct PostDetailPresenterTests {
+    @Test func missingSavedPageFallsBackToFirstPageOnce() {
+        let interactor = SpyPostDetailInteractor()
+        let presenter = PostDetailPresenter(
+            interactor: interactor, router: SpyPostDetailRouter(), initialPage: 9, fallsBackToFirstPage: true
+        )
+        presenter.viewDidLoad()
+        presenter.didRequireLogin(message: "需要登录")
+        #expect(interactor.loadedPages == [9, 1])
+
+        // 第 1 页也要登录：停下来提示，登录后刷新仍去第 9 页。
+        presenter.didRequireLogin(message: "需要登录")
+        #expect(interactor.loadedPages == [9, 1])
+        presenter.refreshInitialPage()
+        #expect(interactor.loadedPages == [9, 1, 9])
+    }
+
+    @Test func restrictedSavedPageFallsBackAndForgetsMissingPageAfterSuccess() {
+        let interactor = SpyPostDetailInteractor()
+        let presenter = PostDetailPresenter(
+            interactor: interactor, router: SpyPostDetailRouter(), initialPage: 9, fallsBackToFirstPage: true
+        )
+        func detail(page: Int, restricted: Bool) -> PostDetail {
+            PostDetail(
+                id: "1", title: "测试帖子", authorName: "楼主", avatarURL: nil, metadataText: nil,
+                contentHTML: "<p>正文</p>", isRestricted: restricted, comments: [], page: page
+            )
+        }
+        presenter.viewDidLoad()
+        // 已登录时，不存在的页会解析成受限提示页。
+        presenter.didLoadPostDetail(PostDetailResponse(detail: detail(page: 9, restricted: true)))
+        #expect(interactor.loadedPages == [9, 1])
+
+        presenter.didLoadPostDetail(PostDetailResponse(detail: detail(page: 1, restricted: false)))
+        // 读到内容后再要求登录，刷新仍是第 1 页，不回到不存在的第 9 页。
+        presenter.didRequireLogin(message: "需要登录")
+        presenter.refreshInitialPage()
+        #expect(interactor.loadedPages == [9, 1, 1])
+    }
+
+    @Test func missingPageDoesNotFallBackFromOtherEntries() {
+        let interactor = SpyPostDetailInteractor()
+        let presenter = PostDetailPresenter(interactor: interactor, router: SpyPostDetailRouter(), initialPage: 9)
+        presenter.viewDidLoad()
+        presenter.didRequireLogin(message: "需要登录")
+        #expect(interactor.loadedPages == [9])
+    }
+
     @Test func loginCloseReloadsPostDetail() {
         let interactor = SpyPostDetailInteractor()
         let router = SpyPostDetailRouter()
@@ -146,7 +193,63 @@ struct PostDetailPresenterTests {
         #expect(interactor.loadedPages.isEmpty)
     }
 
-    private func makePagedDetail(page: Int, commentID: String) -> PostDetail {
+    @Test func replyOnLoadedLastPageMarksLastPageLoaded() {
+        let view = SpyPostDetailView()
+        let presenter = PostDetailPresenter(interactor: SpyPostDetailInteractor(), router: SpyPostDetailRouter(), initialPage: 5)
+        presenter.setView(view)
+        presenter.didLoadPostDetail(PostDetailResponse(detail: makePagedDetail(page: 5, commentID: "41")))
+
+        presenter.didTapSendReply(content: "测试回复")
+        presenter.didSubmitReply(PostDetailSubmitReplyResponse(message: nil))
+
+        #expect(view.replyPublishedToasts.map(\.lastPageLoaded) == [true])
+        #expect(view.toastMessage == "评论已发布")
+    }
+
+    @Test func replyOnEarlierPageShowsLastPageActionToast() {
+        let view = SpyPostDetailView()
+        let presenter = PostDetailPresenter(interactor: SpyPostDetailInteractor(), router: SpyPostDetailRouter(), initialPage: 2)
+        presenter.setView(view)
+        presenter.didLoadPostDetail(PostDetailResponse(detail: makePagedDetail(page: 2, commentID: "11")))
+
+        presenter.didTapSendReply(content: "测试回复")
+        presenter.didSubmitReply(PostDetailSubmitReplyResponse(message: "已发布"))
+
+        #expect(view.replyPublishedToasts.map(\.lastPageLoaded) == [false])
+    }
+
+    @Test func jumpToLastPageLoadsLastPageAndRendersIt() {
+        let interactor = SpyPostDetailInteractor()
+        let view = SpyPostDetailView()
+        let presenter = PostDetailPresenter(interactor: interactor, router: SpyPostDetailRouter(), initialPage: 2)
+        presenter.setView(view)
+        presenter.didLoadPostDetail(PostDetailResponse(detail: makePagedDetail(page: 2, commentID: "11")))
+
+        presenter.didTapJumpToLastCommentPage()
+        #expect(interactor.loadedPages == [5])
+
+        presenter.didLoadPostDetail(PostDetailResponse(detail: makePagedDetail(page: 5, commentID: "41")))
+        #expect(view.renderedDetails.map(\.page) == [2, 5])
+        presenter.refreshInitialPage()
+        #expect(interactor.loadedPages == [5, 5])
+    }
+
+    /// 前往末页只请求一次：新评论让末页多出一页时停在旧末页，由列表续页。
+    @Test func jumpToLastPageDoesNotChaseNewlyAddedPage() {
+        let interactor = SpyPostDetailInteractor()
+        let view = SpyPostDetailView()
+        let presenter = PostDetailPresenter(interactor: interactor, router: SpyPostDetailRouter(), initialPage: 1)
+        presenter.setView(view)
+        presenter.didLoadPostDetail(PostDetailResponse(detail: makePagedDetail(page: 1, commentID: "1")))
+
+        presenter.didTapJumpToLastCommentPage()
+        presenter.didLoadPostDetail(PostDetailResponse(detail: makePagedDetail(page: 5, commentID: "41", lastPage: 6)))
+
+        #expect(interactor.loadedPages == [5])
+        #expect(view.renderedDetails.map(\.page) == [1, 5])
+    }
+
+    private func makePagedDetail(page: Int, commentID: String, lastPage: Int = 5) -> PostDetail {
         PostDetail(
             id: "706958",
             title: "标题",
@@ -160,9 +263,9 @@ struct PostDetailPresenterTests {
             page: page,
             pagination: PostDetailPagination(
                 currentPage: page,
-                items: (1...5).map { PostDetailPageItem(page: $0, url: nil, isCurrent: $0 == page) },
+                items: (1...lastPage).map { PostDetailPageItem(page: $0, url: nil, isCurrent: $0 == page) },
                 previousPage: page > 1 ? page - 1 : nil,
-                nextPage: page < 5 ? page + 1 : nil
+                nextPage: page < lastPage ? page + 1 : nil
             )
         )
     }
@@ -1598,6 +1701,7 @@ private final class SpyPostDetailView: PostDetailViewProtocol {
     var errorMessage: String?
     var toastMessage: String?
     private(set) var failureToastMessages: [String] = []
+    private(set) var replyPublishedToasts: [(message: String, lastPageLoaded: Bool)] = []
     private(set) var replySubmittingStates: [Bool] = []
     private(set) var favoriteSubmittingStates: [Bool] = []
     private(set) var finishReplySubmissionCount = 0
@@ -1617,6 +1721,10 @@ private final class SpyPostDetailView: PostDetailViewProtocol {
     func showError(message: String) { errorMessage = message }
     func showToast(message: String) { toastMessage = message }
     func showFailureToast(message: String) { failureToastMessages.append(message) }
+    func showReplyPublishedToast(message: String, lastPageLoaded: Bool) {
+        replyPublishedToasts.append((message, lastPageLoaded))
+        toastMessage = message
+    }
     func setReplySubmitting(_ isSubmitting: Bool) { replySubmittingStates.append(isSubmitting) }
     func setFavoriteSubmitting(_ isSubmitting: Bool) {
         favoriteSubmittingStates.append(isSubmitting)

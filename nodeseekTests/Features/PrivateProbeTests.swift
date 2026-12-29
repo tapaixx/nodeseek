@@ -143,7 +143,7 @@ private final class PrivateProbePreviewService: ProbeFetching {
     func testConnection(baseURL: URL, adapterID: String, apiKey: String?) async throws -> ProbeConnectionInfo {
         ProbeConnectionInfo(version: nil, nodes: [ProbeNode(id: "1", name: "Private server", weight: 0)])
     }
-    func snapshot(for instance: ProbeInstance, reloadNodes: Bool) async throws -> ProbeSnapshot {
+    func snapshot(for instance: ProbeInstance, reloadNodes: Bool, includePingTasks: Bool) async throws -> ProbeSnapshot {
         snapshotCalls += 1
         return ProbeSnapshot(nodes: [], statuses: [:], fetchedAt: Date())
     }

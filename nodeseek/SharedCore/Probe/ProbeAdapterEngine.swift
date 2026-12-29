@@ -107,6 +107,7 @@ nonisolated struct ProbeAdapterEngine: Sendable {
         default: throw ProbeFetchError.decoding
         }
         guard let object else { throw ProbeFetchError.decoding }
+        if spec.id == "nezha" { return try NezhaPayload.servers(object) }
         return object
     }
 
@@ -146,27 +147,188 @@ nonisolated struct ProbeAdapterEngine: Sendable {
         }
     }
 
+    nonisolated struct PingTask: Codable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let type: String?
+        let clients: Set<String>
+
+        func latency(sample: ProbeLatency?) -> ProbeLatency {
+            ProbeLatency(id: id, name: sample?.name ?? name, type: type, latest: sample?.latest,
+                         average: sample?.average, failurePercent: sample?.failurePercent)
+        }
+    }
+
+    /// 保留面板返回的任务顺序。default_on 仅面向新增节点，已有节点按 clients 判断。
+    func pingTasks(from object: Any) -> [PingTask]? {
+        guard let source = spec.pingTasks,
+              let items = ProbeJSONPath.first(source.path, in: object) as? [Any] else { return nil }
+        var seen = Set<String>()
+        let tasks = items.compactMap { item -> PingTask? in
+            guard let task = item as? [String: Any],
+                  let id = ProbeJSONPath.string(task["id"]),
+                  let name = ProbeJSONPath.string(task["name"]),
+                  seen.insert(id).inserted else { return nil }
+            let type = ProbeJSONPath.string(task["type"])?.uppercased()
+            let clients = Set(task["clients"] as? [String] ?? [])
+            return PingTask(id: id, name: name, type: type, clients: clients)
+        }
+        return !items.isEmpty && tasks.isEmpty ? nil : tasks
+    }
+
     /// 返回 `[节点 ID: 状态]`。`now` 用于时间新鲜度规则。
-    func statuses(from object: Any, now: Date = Date()) throws -> [String: ProbeStatus] {
+    func statuses(from object: Any, pingTasks: [PingTask] = [], now: Date = Date()) throws -> [String: ProbeStatus] {
         let items = ProbeJSONPath.values(spec.status.items, in: object)
         guard !items.isEmpty || isEmptyCollection(spec.status.items, in: object) else { throw ProbeFetchError.decoding }
         var result: [String: ProbeStatus] = [:]
         let fields = spec.status.fields
-        for item in items {
-            guard let id = string("id", fields, item) else { continue }
-            let sampledAt = date("sampledAt", fields, item)
+        let config = (object as? [String: Any])?["sysConfig"] as? [String: Any] ?? [:]
+        let clock = spec.id == "nezha" ? ProbeJSONPath.date((object as? [String: Any])?["now"], format: .unixMillis) ?? now : now
+        let reports = latestReports(in: object)
+        for server in items {
+            guard let id = string("id", fields, server) else { continue }
+            let item = reports[id]?.applying(to: server) ?? server
+            var sampledAt = date("sampledAt", fields, item)
+            if spec.id == "nezha", let stamp = sampledAt, stamp.timeIntervalSince(clock) > 5 { sampledAt = nil }
             let online: Bool
             switch spec.status.online {
             case let .bool(path):
                 online = (ProbeJSONPath.first(path, in: item) as? NSNumber)?.boolValue ?? false
             case let .freshness(path, format, seconds):
                 let last = ProbeJSONPath.date(ProbeJSONPath.first(path, in: item), format: format)
-                online = last.map { now.timeIntervalSince($0) <= seconds } ?? false
+                online = last.map { clock.timeIntervalSince($0) <= seconds && (spec.id != "nezha" || sampledAt != nil) } ?? false
             }
-            result[id] = ProbeStatus(nodeID: id, online: online, sampledAt: sampledAt, metrics: metrics(fields, item, now: now),
-                network: ProbeNetworkParser.latest(adapter: spec.id, item: item, sampledAt: sampledAt))
+            result[id] = ProbeStatus(
+                nodeID: id, online: online, sampledAt: sampledAt, metrics: metrics(fields, item, now: now),
+                network: ProbeNetworkParser.latest(adapter: spec.id, item: item, sampledAt: sampledAt),
+                latencies: latencies(for: id, in: item, tasks: pingTasks, config: config)
+            )
         }
         return result
+    }
+
+    /// CF 的服务器列表可能仍在缓存期。同一批里的每个采样点不一定包含全部指标。
+    private nonisolated struct LatestReport {
+        var readings: [String: (time: Double, value: Any)] = [:]
+
+        private static func timestamp(_ value: Any?) -> Double? {
+            guard let time = ProbeJSONPath.number(value), time > 0, Int64(exactly: time.rounded()) != nil else { return nil }
+            return time
+        }
+
+        mutating func merge(_ sample: [String: Any], scales: [String: Double], latencyKeys: [(String, String)]) {
+            guard let data = sample["data"] as? [String: Any],
+                  let time = Self.timestamp(sample["ts"]) ?? Self.timestamp(data["sample_timestamp"])
+                    ?? Self.timestamp(data["last_updated"]) else { return }
+            for (key, value) in data where time > (readings[key]?.time ?? 0) {
+                guard let scale = scales[key], let number = ProbeJSONPath.number(value),
+                      Int64(exactly: (number * scale).rounded()) != nil else { continue }
+                readings[key] = (time, value)
+            }
+            // 延迟和丢包率必须来自同一轮。成功但未提供丢包率时清除旧值。
+            for (pingKey, lossKey) in latencyKeys where time > (readings[pingKey]?.time ?? 0) {
+                guard let ping = data[pingKey],
+                      ProbeAdapterEngine.slotReading(ping, loss: data[lossKey]) != nil else { continue }
+                readings[pingKey] = (time, ping)
+                readings[lossKey] = (time, data[lossKey] ?? NSNull())
+            }
+        }
+
+        func applying(to item: Any) -> Any {
+            guard var server = item as? [String: Any] else { return item }
+            let baseline = Self.timestamp(server["last_updated"]) ?? 0
+            var latest = baseline
+            // 列表的区间均值和区间末尾的即时样本可能同一时刻，优先显示即时值。
+            for (key, reading) in readings where reading.time >= baseline {
+                server[key] = reading.value
+                latest = max(latest, reading.time)
+            }
+            if latest > baseline { server["last_updated"] = latest }
+            return server
+        }
+    }
+
+    private func latestReports(in object: Any) -> [String: LatestReport] {
+        guard let path = spec.status.latestReportUpdates else { return [:] }
+        let updates = ProbeJSONPath.values(path, in: object)
+        guard !updates.isEmpty else { return [:] }
+        // 只接收状态映射中的数值和线路读数，不让上报覆盖节点标识或历史抽样。
+        var scales: [String: Double] = [:]
+        for (name, field) in spec.status.fields where name != "id" && name != "sampledAt" {
+            for path in field.paths where path.hasPrefix("$.") {
+                scales[String(path.dropFirst(2))] = field.scale
+            }
+        }
+        let latencyKeys = (spec.status.latencySlots ?? []).map { ("ping_\($0.id)", "loss_\($0.id)") }
+        var reports: [String: LatestReport] = [:]
+        for case let update as [String: Any] in updates {
+            guard let id = ProbeJSONPath.string(update["serverId"]),
+                  let samples = update["samples"] as? [Any] else { continue }
+            for case let sample as [String: Any] in samples {
+                reports[id, default: LatestReport()].merge(sample, scales: scales, latencyKeys: latencyKeys)
+            }
+        }
+        return reports
+    }
+
+    private func latencies(for nodeID: String, in item: Any, tasks: [PingTask], config: [String: Any]) -> [ProbeLatency]? {
+        if let slots = spec.status.latencySlots, let server = item as? [String: Any] {
+            return slotLatencies(slots, server: server, config: config)
+        }
+        guard let path = spec.status.fields["ping"]?.paths.first else { return nil }
+        var stats = ProbeJSONPath.first(path, in: item) as? [String: Any] ?? [:]
+        var results: [ProbeLatency] = []
+        func append(id: String, task: PingTask?) {
+            let sample = stats.removeValue(forKey: id) as? [String: Any]
+            guard let name = ProbeJSONPath.string(sample?["name"]) ?? task?.name else { return }
+            let latest = ProbeJSONPath.number(sample?["latest"]).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            let loss = ProbeJSONPath.number(sample?["loss"]).flatMap { (0...100).contains($0) ? $0 : nil }
+            guard latest != nil || loss == 100 || task?.clients.contains(nodeID) == true else { return }
+            // 全部失败时 Komari 返回 latest = -1、avg = 0，不能展示成 0 ms。
+            let average = ProbeJSONPath.number(sample?["avg"]).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            results.append(ProbeLatency(
+                id: id, name: name, type: task?.type, latest: loss == 100 ? nil : latest,
+                average: loss == 100 ? nil : average, failurePercent: loss
+            ))
+        }
+        for task in tasks where task.clients.contains(nodeID) || stats[task.id] != nil {
+            append(id: task.id, task: task)
+        }
+        // 清单不可用或缓存尚未刷新时，状态里的新任务仍能独立展示。
+        for id in stats.keys.sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }) {
+            append(id: id, task: nil)
+        }
+        return results.isEmpty ? nil : results
+    }
+
+    /// 未配置的线路可能返回 false，缺数据时可能返回 null，只有明确全丢包才算超时。
+    private static func slotReading(_ ping: Any?, loss: Any?) -> (latest: Double?, loss: Double?)? {
+        let percent = ProbeJSONPath.number(loss).flatMap { (0...100).contains($0) ? $0 : nil }
+        if ping is NSNull, percent == 100 { return (nil, 100) }
+        guard let latest = ProbeJSONPath.number(ping), latest > 0 else { return nil }
+        return (latest, percent == 100 ? nil : percent)
+    }
+
+    private func slotLatencies(_ slots: [ProbeAdapterSpec.LatencySlot], server: [String: Any],
+                               config: [String: Any]) -> [ProbeLatency]? {
+        func positive(_ value: Any?) -> Double? {
+            guard let number = ProbeJSONPath.number(value), number.isFinite, number > 0 else { return nil }
+            return number
+        }
+        let mode = ProbeJSONPath.string(server["ping_mode"])?.uppercased()
+        let history = server["ping"] as? [[String: Any]] ?? []
+        let readings = slots.compactMap { slot -> ProbeLatency? in
+            guard let reading = Self.slotReading(server["ping_\(slot.id)"], loss: server["loss_\(slot.id)"]) else { return nil }
+            let name = ProbeJSONPath.string(config[slot.nameKey])
+                ?? NSLocalizedString(slot.fallback, tableName: "ProbeWidget", comment: "")
+            // 只统计真实的成功采样，历史点不能代替本轮的结果。
+            let samples = history.compactMap { positive($0[slot.id]) }
+            let average = samples.isEmpty ? nil : samples.reduce(0, +) / Double(samples.count)
+            return ProbeLatency(id: slot.id, name: name, type: mode == "TCP" || mode == "ICMP" ? mode : nil,
+                                latest: reading.latest, average: average, failurePercent: reading.loss,
+                                currentRound: reading.latest == nil ? .timeout : .success)
+        }
+        return readings.isEmpty ? nil : readings
     }
 
     /// 历史记录按时间升序返回。
@@ -196,6 +358,7 @@ nonisolated struct ProbeAdapterEngine: Sendable {
             }
         }
         var referenced = [spec.nodes.request, spec.status.request]
+        referenced += spec.pingTasks.map { [$0.request] } ?? []
         referenced += spec.history.map { [$0.request] } ?? []
         referenced += spec.version.map { [$0.request] } ?? []
         referenced += (spec.preflight ?? []).map(\.request)
@@ -203,6 +366,8 @@ nonisolated struct ProbeAdapterEngine: Sendable {
             throw ProbeAdapterSpecError.missingRequest(name)
         }
         var paths = [spec.nodes.items, spec.status.items]
+        if let path = spec.status.latestReportUpdates { paths.append(path) }
+        paths += spec.pingTasks.map { [$0.path] } ?? []
         paths += spec.history.map { [$0.items] } ?? []
         paths += spec.version.map { [$0.path] } ?? []
         paths += (spec.preflight ?? []).map(\.path)
@@ -321,7 +486,7 @@ nonisolated struct ProbeAdapterEngine: Sendable {
     }
 
     private func int(_ key: String, _ fields: [String: ProbeAdapterSpec.FieldMapping], _ item: Any) -> Int64? {
-        number(key, fields, item).map { Int64($0.rounded()) }
+        number(key, fields, item).flatMap { Int64(exactly: $0.rounded()) }
     }
 
     /// 总量为 0 表示未提供（例如没有 swap），按缺失处理，避免算出除零百分比。

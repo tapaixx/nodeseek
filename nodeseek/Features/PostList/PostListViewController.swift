@@ -36,7 +36,9 @@ class PostListViewController: UIViewController {
         /// 滚动超过这个距离才切换发帖按钮显隐，避免手指轻微抖动时闪烁。
         static let composeToggleScrollDelta: CGFloat = 6
         /// 同一次拖动中累计超过这个距离才切换，过滤手指抖动和松手时的回带。
-        static let composeToggleDragDistance: CGFloat = 24
+        static let composeToggleDragDistance: CGFloat = 12
+        /// 松手速度（点/毫秒）超过这个值才算甩动。
+        static let flickVelocity: CGFloat = 0.2
     }
 
     // MARK: - Properties
@@ -72,6 +74,8 @@ class PostListViewController: UIViewController {
     }
     /// 本次拖动中上一次切换发帖按钮时的手指位置。
     private var composeDragAnchorY: CGFloat?
+    /// 用户正在往回滑（含松手后的惯性）。
+    private var isListScrollingBack = false
     let sideMenuViewController: PostListSideMenuViewController
     let menuButtonFeedbackGenerator = UIImpactFeedbackGenerator(style: .light)
     let categoryReselectFeedbackGenerator = UIImpactFeedbackGenerator(style: .light)
@@ -148,7 +152,7 @@ class PostListViewController: UIViewController {
         button.tintColor = .label
         button.backgroundColor = .clear
         button.accessibilityIdentifier = "post-list-top-search-button"
-        button.accessibilityLabel = "搜索"
+        button.accessibilityLabel = AppL10n.text("搜索")
         button.isHidden = true
         button.configurationUpdateHandler = { updateButton in
             updateButton.alpha = updateButton.isHighlighted ? 0.72 : 1.0
@@ -389,6 +393,12 @@ class PostListViewController: UIViewController {
         case .tabs:
             tabStrip.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12).isActive = true
             installComposeButton()
+            if #available(iOS 26.0, *), traitCollection.userInterfaceIdiom == .phone {
+                // 点击分类时选中项会先变化，等实际页面出现后再让底栏跟踪它的纵向列表。
+                pageContainerViewController.onListAppear = { [weak self] list in
+                    self?.setContentScrollView(list, for: .bottom)
+                }
+            }
             if #available(iOS 27.1, *) {
                 registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: Self, _) in
                     self.applyComposeEntryPlacement()
@@ -450,6 +460,7 @@ class PostListViewController: UIViewController {
         currentSortMode = pageContainerViewController.toggleSortMode(for: selectedCategory)
         setSortToggleExpanded(true, animated: true)
         pageContainerViewController.scrollToTop(for: selectedCategory, animated: false)
+        resetFloatingControls()
         scheduleSortToggleCollapse()
     }
 
@@ -582,7 +593,7 @@ class PostListViewController: UIViewController {
 
     func applyNotificationUnreadBadge(isVisible: Bool) {
         compactTopButtonUnreadBadgeView.isHidden = !isVisible
-        compactTopButton.accessibilityValue = isVisible ? "有未读通知" : nil
+        compactTopButton.accessibilityValue = isVisible ? AppL10n.text("有未读通知") : nil
     }
 
     private func applySearchEntryVisibility(animated: Bool) {
@@ -629,6 +640,9 @@ class PostListViewController: UIViewController {
         pageContainerViewController.onListScroll = { [weak self] scrollView in
             self?.handleListScroll(scrollView)
         }
+        pageContainerViewController.onListEndDragging = { [weak self] velocityY in
+            self?.handleListEndDragging(velocityY: velocityY)
+        }
     }
 
     private var showsComposeInNavigationBar: Bool {
@@ -643,7 +657,7 @@ class PostListViewController: UIViewController {
             if navigationItem.rightBarButtonItem == nil {
                 // 图标和标题都给：竖排用图标，溢出菜单用标题。
                 let item = UIBarButtonItem(
-                    title: "发帖",
+                    title: AppL10n.text("发帖"),
                     image: UIImage(systemName: "square.and.pencil"),
                     primaryAction: UIAction { [weak self] _ in self?.composeButtonTapped() }
                 )
@@ -658,54 +672,101 @@ class PostListViewController: UIViewController {
         }
     }
 
-    /// 向下滚动收起发帖按钮，向上滚动或回到顶部时再出现。
-    /// 方向只看手指拖动的累计距离：行高校正、回弹会改动 contentOffset，按逐帧位移判断会让按钮来回闪。
+    /// 往下看时收起发帖按钮，反向滑动或回到顶部时再出现；底部栏自动收起后也在反向时展开。
+    /// 方向只看手指：按着时看拖动距离，松手时看甩动速度（见 handleListEndDragging）。
+    /// 行高校正、回弹会改动 contentOffset，按逐帧位移判断会让按钮来回闪。
     private func handleListScroll(_ scrollView: UIScrollView) {
+        (tabBarController as? MainTabBarController)?.observeTabBarMinimization()
         let offsetY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
         if offsetY <= FloatingControlLayout.composeToggleScrollDelta {
-            composeDragAnchorY = nil
+            // 手指没抬起就接着往下拖时，从这里重新计算距离
+            composeDragAnchorY = scrollView.isTracking && scrollView.isDragging
+                ? scrollView.panGestureRecognizer.translation(in: scrollView.superview).y
+                : nil
+            isListScrollingBack = false
             setComposeButtonHidden(false, animated: true)
             return
         }
-        guard scrollView.isTracking else {
+        if scrollView.isTracking, scrollView.isDragging {
+            // 新的一次拖动从 0 算起，不丢掉第一次回调之前已经划过的距离
+            let anchorY = composeDragAnchorY ?? 0
+            let translationY = scrollView.panGestureRecognizer.translation(in: scrollView.superview).y
+            composeDragAnchorY = anchorY
+            if abs(translationY - anchorY) > FloatingControlLayout.composeToggleDragDistance {
+                composeDragAnchorY = translationY
+                applyScrollDirection(isBack: translationY > anchorY)
+            }
+        } else {
             composeDragAnchorY = nil
-            return
         }
+        // 系统的收起动画比手势晚，反向时可能还没收起，所以整个反向滚动期间（含惯性）都要检查
+        if isListScrollingBack {
+            (tabBarController as? MainTabBarController)?.expandHomeTabBarIfMinimized()
+        }
+    }
 
-        let translationY = scrollView.panGestureRecognizer.translation(in: scrollView.superview).y
-        guard let anchorY = composeDragAnchorY else {
-            composeDragAnchorY = translationY
-            return
+    /// 底部栏会自动收起时，发帖按钮跟着它一起收放，不按手指距离提前走。
+    private var composeFollowsTabBar: Bool {
+        (tabBarController as? MainTabBarController)?.reportsTabBarMinimization == true
+    }
+
+    /// 底部栏开始收起或展开。点左下角小图标、滚动停止后才收起时没有滚动回调，只能靠它同步。
+    func tabBarMinimizationDidChange(isMinimized: Bool) {
+        guard composeFollowsTabBar else { return }
+        setComposeButtonHidden(isMinimized, animated: true)
+    }
+
+    /// 换了列表后，上一次滑动的方向不再有效。
+    func resetScrollDirection() {
+        composeDragAnchorY = nil
+        isListScrollingBack = false
+    }
+
+    /// 点分类标签或主动回顶：底部栏和发帖按钮一起恢复显示。
+    func resetFloatingControls() {
+        resetScrollDirection()
+        (tabBarController as? MainTabBarController)?.expandHomeTabBarIfMinimized()
+        setComposeButtonHidden(false, animated: true)
+    }
+
+    private func applyScrollDirection(isBack: Bool) {
+        isListScrollingBack = isBack
+        if isBack || !composeFollowsTabBar {
+            setComposeButtonHidden(!isBack, animated: true)
         }
-        let distance = translationY - anchorY
-        if distance < -FloatingControlLayout.composeToggleDragDistance {
-            // 手指上推：内容向下，收起
-            composeDragAnchorY = translationY
-            setComposeButtonHidden(true, animated: true)
-        } else if distance > FloatingControlLayout.composeToggleDragDistance {
-            composeDragAnchorY = translationY
-            setComposeButtonHidden(false, animated: true)
-        }
+    }
+
+    /// 快速甩动时手指按着的时间很短，拖动距离来不及累计，松手时按甩动方向补判一次。
+    private func handleListEndDragging(velocityY: CGFloat) {
+        guard abs(velocityY) > FloatingControlLayout.flickVelocity else { return }
+        applyScrollDirection(isBack: velocityY < 0)
     }
 
     func setComposeButtonHidden(_ hidden: Bool, animated: Bool) {
         guard isComposeButtonHidden != hidden else { return }
         isComposeButtonHidden = hidden
         composeButton.isUserInteractionEnabled = !hidden
+        typealias Expansion = MainTabBarController.HomeBarExpansion
+        let reducesMotion = UIAccessibility.isReduceMotionEnabled
+        let hiddenTransform = reducesMotion
+            ? CGAffineTransform.identity
+            : CGAffineTransform(scaleX: Expansion.initialScale, y: Expansion.initialScale)
         let animations = { [composeButton] in
             composeButton.alpha = hidden ? 0 : 1
-            composeButton.transform = hidden
-                ? CGAffineTransform(translationX: 0, y: 24).scaledBy(x: 0.6, y: 0.6)
-                : .identity
+            composeButton.transform = hidden ? hiddenTransform : .identity
         }
         guard animated else {
             animations()
             return
         }
+        if !hidden, !reducesMotion {
+            // 和底部栏一样只缩放、不淡入：半透明时系统不画玻璃底，会先看到悬空的文字
+            composeButton.alpha = 1
+        }
         UIView.animate(
-            withDuration: 0.25,
+            withDuration: hidden ? 0.25 : Expansion.duration,
             delay: 0,
-            usingSpringWithDamping: 0.85,
+            usingSpringWithDamping: hidden ? 1 : Expansion.damping,
             initialSpringVelocity: 0,
             options: [.allowUserInteraction, .beginFromCurrentState],
             animations: animations
@@ -730,6 +791,9 @@ class PostListViewController: UIViewController {
         }
         sideMenuViewController.onRecentVisitedTapped = { [weak self] in
             self?.presenter.didTapRecentVisited()
+        }
+        sideMenuViewController.onReadLaterTapped = { [weak self] in
+            self?.presenter.didTapReadLater()
         }
         sideMenuViewController.onHotListTapped = { [weak self] in
             self?.presenter.didTapHotList()
@@ -775,7 +839,7 @@ extension PostListViewController: TabReselectHandling {
     /// 已在首页时再点“首页”Tab：回到顶部、刷新当前分类，并重新显示发帖按钮。
     func handleTabReselect() {
         pageContainerViewController.refreshFromTabReselect(for: selectedCategory)
-        setComposeButtonHidden(false, animated: true)
+        resetFloatingControls()
     }
 }
 

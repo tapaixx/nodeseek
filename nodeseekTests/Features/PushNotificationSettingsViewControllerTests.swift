@@ -9,40 +9,42 @@ struct PushNotificationSettingsViewControllerTests {
         let viewController = makeViewController(authorizationStatus: .notDetermined)
         viewController.loadViewIfNeeded()
 
-        #expect(viewController.title == "推送通知")
+        #expect(viewController.title == PushNotificationSettingsCopy.title)
         #expect(viewController.tableView.numberOfSections == 6)
         #expect(viewController.tableView.numberOfRows(inSection: 0) == 1)
-        #expect(viewController.tableView.numberOfRows(inSection: 3) == 2)
-        #expect(viewController.tableView.numberOfRows(inSection: 4) == 3)
-        #expect(viewController.tableView.numberOfRows(inSection: 5) == 1)
+        #expect(viewController.tableView.numberOfRows(inSection: 1) == 2)
+        #expect(viewController.tableView.numberOfRows(inSection: 2) == 3)
+        #expect(viewController.tableView.numberOfRows(inSection: 3) == 1)
+        #expect(viewController.tableView.numberOfRows(inSection: 4) == 1)
+        #expect(viewController.tableView.numberOfRows(inSection: 5) == 2)
         #expect(viewController.tableView.dataSource?.tableView?(
             viewController.tableView,
             titleForHeaderInSection: 0
-        ) == "使用步骤")
+        ) == PushNotificationL10n.text("push.settings.section.steps"))
+        #expect(viewController.tableView.dataSource?.tableView?(
+            viewController.tableView,
+            titleForHeaderInSection: 1
+        ) == PushNotificationL10n.text("push.settings.section.permission"))
+        #expect(viewController.tableView.dataSource?.tableView?(
+            viewController.tableView,
+            titleForHeaderInSection: 2
+        ) == PushNotificationL10n.text("push.settings.section.token"))
         #expect(viewController.tableView.dataSource?.tableView?(
             viewController.tableView,
             titleForHeaderInSection: 3
-        ) == "App 推送 · 系统权限")
+        ) == PushNotificationL10n.text("push.settings.section.nsApns"))
         #expect(viewController.tableView.dataSource?.tableView?(
             viewController.tableView,
-            titleForHeaderInSection: 4
-        ) == "Device Token")
+            titleForFooterInSection: 1
+        ) == PushNotificationL10n.text("push.settings.footer.permission"))
         #expect(viewController.tableView.dataSource?.tableView?(
             viewController.tableView,
-            titleForHeaderInSection: 5
-        ) == "原有 App 推送（可选）")
+            titleForFooterInSection: 2
+        ) == PushNotificationL10n.text("push.settings.footer.token"))
         #expect(viewController.tableView.dataSource?.tableView?(
             viewController.tableView,
             titleForFooterInSection: 3
-        ) == "不会在打开本页时弹窗，只有点「开启通知」才会向系统申请。")
-        #expect(viewController.tableView.dataSource?.tableView?(
-            viewController.tableView,
-            titleForFooterInSection: 4
-        ) == "复制后粘贴到 ns-apns 设置页的 Device Token。换机或重装后需要重新获取。")
-        #expect(viewController.tableView.dataSource?.tableView?(
-            viewController.tableView,
-            titleForFooterInSection: 5
-        ) == "仅原有 APNs 方式使用 ns-apns；企业微信与 Bark 直接连接，不需要此服务或 Device Token。")
+        ) == PushNotificationL10n.text("push.settings.footer.nsApns"))
 
         let stepsCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
@@ -50,43 +52,43 @@ struct PushNotificationSettingsViewControllerTests {
         ))
         let statusCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 0, section: 3)
+            cellForRowAt: IndexPath(row: 0, section: 1)
         ))
         let enableCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 1, section: 3)
+            cellForRowAt: IndexPath(row: 1, section: 1)
         ))
         let tokenCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 0, section: 4)
+            cellForRowAt: IndexPath(row: 0, section: 2)
         ))
         let fetchCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 1, section: 4)
+            cellForRowAt: IndexPath(row: 1, section: 2)
         ))
         let copyCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 2, section: 4)
+            cellForRowAt: IndexPath(row: 2, section: 2)
         ))
         let githubCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 0, section: 5)
+            cellForRowAt: IndexPath(row: 0, section: 3)
         ))
 
         #expect(stepsCell.textLabel?.text == PushNotificationSettingsCopy.setupSteps)
         #expect(stepsCell.selectionStyle == .none)
-        #expect(statusCell.textLabel?.text == "当前状态")
-        #expect(statusCell.detailTextLabel?.text == "尚未开启")
-        #expect(enableCell.textLabel?.text == "开启通知")
-        #expect(enableCell.detailTextLabel?.text == "允许显示横幅、声音和标记")
-        #expect(tokenCell.textLabel?.text == "当前 Token")
-        #expect(tokenCell.detailTextLabel?.text == "还没有，请先开启通知")
-        #expect(fetchCell.textLabel?.text == "获取 Token")
-        #expect(fetchCell.detailTextLabel?.text == "注册本机，成功后显示在上方")
-        #expect(copyCell.textLabel?.text == "复制 Token")
-        #expect(copyCell.detailTextLabel?.text == "还没有可复制的内容")
+        #expect(statusCell.textLabel?.text == PushNotificationL10n.text("push.settings.permission.status"))
+        #expect(statusCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.status.notDetermined"))
+        #expect(enableCell.textLabel?.text == PushNotificationL10n.text("push.settings.permission.enable"))
+        #expect(enableCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.permission.enable.detail"))
+        #expect(tokenCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.current"))
+        #expect(tokenCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.token.empty.notDetermined"))
+        #expect(fetchCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.fetch"))
+        #expect(fetchCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.token.fetch.detail"))
+        #expect(copyCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.copy"))
+        #expect(copyCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.token.copy.empty"))
         #expect(githubCell.textLabel?.text == "GitHub")
-        #expect(githubCell.detailTextLabel?.text == "https://github.com/nnnmdzz/ns-apns")
+        #expect(githubCell.detailTextLabel?.text == PushNotificationSettingsCopy.nsApnsRepositoryURL.absoluteString)
         #expect(githubCell.accessoryType == .disclosureIndicator)
     }
 
@@ -95,34 +97,234 @@ struct PushNotificationSettingsViewControllerTests {
         viewController.loadViewIfNeeded()
         viewController.applyAuthorizationStatusForTesting(.denied)
 
-        #expect(viewController.tableView.numberOfRows(inSection: 3) == 2)
+        #expect(viewController.tableView.numberOfRows(inSection: 1) == 2)
         let statusCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 0, section: 3)
+            cellForRowAt: IndexPath(row: 0, section: 1)
         ))
         let settingsCell = try #require(viewController.tableView.dataSource?.tableView(
             viewController.tableView,
-            cellForRowAt: IndexPath(row: 1, section: 3)
+            cellForRowAt: IndexPath(row: 1, section: 1)
         ))
-        #expect(statusCell.detailTextLabel?.text == "已关闭")
-        #expect(settingsCell.textLabel?.text == "前往系统设置")
-        #expect(settingsCell.detailTextLabel?.text == "通知已被关闭，需要在系统设置中重新打开")
+        #expect(statusCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.status.denied"))
+        #expect(settingsCell.textLabel?.text == PushNotificationL10n.text("push.settings.permission.openSettings"))
+        #expect(settingsCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.permission.openSettings.detail"))
+    }
+
+    @Test func authorizedWithoutTokenDoesNotPromptToEnableNotifications() throws {
+        let viewController = makeViewController(authorizationStatus: .authorized)
+        viewController.loadViewIfNeeded()
+        viewController.applyAuthorizationStatusForTesting(.authorized)
+
+        let tokenCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 0, section: 2)
+        ))
+        #expect(tokenCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.token.empty.authorized"))
+    }
+
+    @Test func fetchingTokenShowsProgressAndToastsForNewSameAndError() throws {
+        let suiteName = "push-notification-fetch-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = PushNotificationTokenStore(defaults: defaults)
+        var registerCount = 0
+        let viewController = PushNotificationSettingsViewController(
+            tokenStore: store,
+            authorizationStatusProvider: { .authorized },
+            registerRemoteNotificationsAction: { registerCount += 1 }
+        )
+        viewController.loadViewIfNeeded()
+        viewController.applyAuthorizationStatusForTesting(.authorized)
+
+        viewController.triggerFetchTokenForTesting()
+        #expect(registerCount == 1)
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.text("push.settings.toast.fetching"))
+
+        // 获取中再次点击提示仍在获取，不重复发起注册
+        viewController.triggerFetchTokenForTesting()
+        #expect(registerCount == 1)
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.text("push.settings.toast.alreadyFetching"))
+        let fetchingValueCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 0, section: 2)
+        ))
+        let fetchingActionCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 1, section: 2)
+        ))
+        #expect(fetchingValueCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.token.fetchingDetail"))
+        #expect(fetchingActionCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.fetching"))
+        #expect(fetchingActionCell.accessoryView is UIActivityIndicatorView)
+
+        store.update(deviceToken: Data([0xAB, 0xCD]))
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.text("push.settings.toast.updated"))
+        let loadedValueCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 0, section: 2)
+        ))
+        let idleActionCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 1, section: 2)
+        ))
+        #expect(loadedValueCell.detailTextLabel?.text == "abcd")
+        #expect(idleActionCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.fetch"))
+        #expect(idleActionCell.accessoryView == nil)
+
+        // 刷新返回相同 Token 时给出明确提示
+        viewController.triggerFetchTokenForTesting()
+        store.update(deviceToken: Data([0xAB, 0xCD]))
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.text("push.settings.toast.refreshedSame"))
+
+        // 已有旧 Token 时注册失败也不吞掉错误，并在单元格保留失败说明
+        viewController.triggerFetchTokenForTesting()
+        store.updateRegistrationError(NSError(domain: "APNsTest", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "网络连接失败"
+        ]))
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.format("push.settings.toast.fetchFailedFormat", "网络连接失败"))
+        let failedValueCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 0, section: 2)
+        ))
+        let expectedError = PushNotificationL10n.format("push.settings.token.fetchFailedFormat", "网络连接失败")
+        #expect(failedValueCell.detailTextLabel?.text == "abcd\n\(expectedError)")
+    }
+
+    @Test func timeoutStopsSpinnerAndStillNotifiesLateTokenArrival() async throws {
+        let suiteName = "push-notification-timeout-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = PushNotificationTokenStore(defaults: defaults)
+        let viewController = PushNotificationSettingsViewController(
+            tokenStore: store,
+            authorizationStatusProvider: { .authorized },
+            registerRemoteNotificationsAction: {},
+            fetchTimeout: 0.05
+        )
+        viewController.loadViewIfNeeded()
+        viewController.applyAuthorizationStatusForTesting(.authorized)
+
+        viewController.triggerFetchTokenForTesting()
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.text("push.settings.toast.timeout"))
+        let idleActionCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 1, section: 2)
+        ))
+        #expect(idleActionCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.fetch"))
+        #expect(idleActionCell.accessoryView == nil)
+
+        // 超时后迟到的 Token 回调仍会给出成功提示
+        store.update(deviceToken: Data([0x12, 0x34]))
+        #expect(viewController.lastToastMessageForTesting == PushNotificationL10n.text("push.settings.toast.updated"))
+    }
+
+    @Test func grantingPermissionAfterInitialLayoutUpdatesTableWithoutBatchCrash() throws {
+        let suiteName = "push-notification-grant-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
+        let store = PushNotificationTokenStore(defaults: defaults)
+        var registerCount = 0
+        let viewController = PushNotificationSettingsViewController(
+            tokenStore: store,
+            authorizationStatusProvider: { .authorized },
+            registerRemoteNotificationsAction: { registerCount += 1 }
+        )
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        defer { window.isHidden = true }
+        window.rootViewController = viewController
+        window.makeKeyAndVisible()
+        viewController.view.layoutIfNeeded()
+        #expect(viewController.tableView.numberOfRows(inSection: 1) == 2)
+
+        viewController.handleAuthorizationRequestResultForTesting(granted: true)
+        viewController.view.layoutIfNeeded()
+
+        #expect(registerCount == 1)
+        #expect(viewController.tableView.numberOfRows(inSection: 1) == 1)
+        let statusCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 0, section: 1)
+        ))
+        let fetchCell = try #require(viewController.tableView.dataSource?.tableView(
+            viewController.tableView,
+            cellForRowAt: IndexPath(row: 1, section: 2)
+        ))
+        #expect(statusCell.detailTextLabel?.text == PushNotificationL10n.text("push.settings.status.authorized"))
+        #expect(fetchCell.textLabel?.text == PushNotificationL10n.text("push.settings.token.fetching"))
     }
 
     @Test func copyMappingUsesShortStatusForListAndDetail() {
-        #expect(PushNotificationSettingsCopy.listSummary(for: .notDetermined) == "未开启")
-        #expect(PushNotificationSettingsCopy.listSummary(for: .denied) == "系统已关闭")
-        #expect(PushNotificationSettingsCopy.listSummary(for: .authorized) == "已开启")
-        #expect(PushNotificationSettingsCopy.listSummary(for: .provisional) == "已开启")
-        #expect(PushNotificationSettingsCopy.statusText(for: .notDetermined) == "尚未开启")
-        #expect(PushNotificationSettingsCopy.statusText(for: .denied) == "已关闭")
-        #expect(PushNotificationSettingsCopy.statusText(for: .authorized) == "已开启")
-        #expect(PushNotificationSettingsCopy.statusText(for: .provisional) == "临时开启")
-        #expect(PushNotificationSettingsCopy.statusText(for: .ephemeral) == "临时开启")
-        #expect(PushNotificationSettingsCopy.nsApnsRepositoryURL.absoluteString == "https://github.com/nnnmdzz/ns-apns")
-        #expect(PushNotificationSettingsCopy.setupSteps.contains("无需另行部署服务"))
-        #expect(PushNotificationSettingsCopy.setupSteps.contains("企业微信机器人或 Bark"))
-        #expect(PushNotificationSettingsCopy.setupSteps.contains("发送测试通知"))
+        #expect(PushNotificationSettingsCopy.listSummary(for: .notDetermined) == PushNotificationL10n.text("push.settings.summary.notDetermined"))
+        #expect(PushNotificationSettingsCopy.listSummary(for: .denied) == PushNotificationL10n.text("push.settings.summary.denied"))
+        #expect(PushNotificationSettingsCopy.listSummary(for: .authorized) == PushNotificationL10n.text("push.settings.summary.enabled"))
+        #expect(PushNotificationSettingsCopy.listSummary(for: .provisional) == PushNotificationL10n.text("push.settings.summary.enabled"))
+        #expect(PushNotificationSettingsCopy.statusText(for: .notDetermined) == PushNotificationL10n.text("push.settings.status.notDetermined"))
+        #expect(PushNotificationSettingsCopy.statusText(for: .denied) == PushNotificationL10n.text("push.settings.status.denied"))
+        #expect(PushNotificationSettingsCopy.statusText(for: .authorized) == PushNotificationL10n.text("push.settings.status.authorized"))
+        #expect(PushNotificationSettingsCopy.statusText(for: .provisional) == PushNotificationL10n.text("push.settings.status.provisional"))
+        #expect(PushNotificationSettingsCopy.statusText(for: .ephemeral) == PushNotificationL10n.text("push.settings.status.provisional"))
+        #expect(PushNotificationSettingsCopy.nsApnsRepositoryURL.absoluteString == "https://github.com/tyrad/ns-apns")
+        #expect(PushNotificationSettingsCopy.setupSteps == PushNotificationL10n.text("push.settings.steps.body"))
+    }
+
+    @Test func allPushSettingsLocalizationKeysExistInAllSupportedLanguages() throws {
+        let keys = [
+            "push.settings.title",
+            "push.settings.steps.body",
+            "push.settings.summary.notDetermined",
+            "push.settings.summary.denied",
+            "push.settings.summary.enabled",
+            "push.settings.status.notDetermined",
+            "push.settings.status.denied",
+            "push.settings.status.authorized",
+            "push.settings.status.provisional",
+            "push.settings.status.unknown",
+            "push.settings.section.steps",
+            "push.settings.section.permission",
+            "push.settings.section.token",
+            "push.settings.section.nsApns",
+            "push.settings.footer.permission",
+            "push.settings.footer.token",
+            "push.settings.footer.nsApns",
+            "push.settings.permission.status",
+            "push.settings.permission.enable",
+            "push.settings.permission.enable.detail",
+            "push.settings.permission.openSettings",
+            "push.settings.permission.openSettings.detail",
+            "push.settings.token.current",
+            "push.settings.token.fetchingDetail",
+            "push.settings.token.fetchFailedFormat",
+            "push.settings.token.empty.notDetermined",
+            "push.settings.token.empty.denied",
+            "push.settings.token.empty.authorized",
+            "push.settings.token.fetch",
+            "push.settings.token.fetching",
+            "push.settings.token.fetch.detail",
+            "push.settings.token.fetching.detail",
+            "push.settings.token.copy",
+            "push.settings.token.copy.detail",
+            "push.settings.token.copy.empty",
+            "push.settings.toast.permissionFailedFormat",
+            "push.settings.toast.permissionDenied",
+            "push.settings.toast.alreadyFetching",
+            "push.settings.toast.fetching",
+            "push.settings.toast.timeout",
+            "push.settings.toast.copied",
+            "push.settings.toast.fetchFailedFormat",
+            "push.settings.toast.refreshedSame",
+            "push.settings.toast.updated"
+        ]
+        for language in ["en", "zh-Hans", "zh-Hant"] {
+            let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try #require(Bundle(path: path))
+            for key in keys {
+                let value = bundle.localizedString(forKey: key, value: "__MISSING__", table: "Localizable")
+                #expect(value != "__MISSING__", "Missing \(key) in \(language)")
+                #expect(value != key, "Untranslated \(key) in \(language)")
+            }
+        }
     }
 }
 

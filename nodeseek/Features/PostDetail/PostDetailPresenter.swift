@@ -126,26 +126,27 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         var successToast: String {
             switch self {
             case .like:
-                return "已点赞"
+                return AppL10n.text("已点赞")
             case .chickenLeg:
-                return "已投放鸡腿"
+                return AppL10n.text("已投放鸡腿")
             case .oppose:
-                return "已反对"
+                return AppL10n.text("已反对")
             }
         }
 
         var pendingToast: String {
             switch self {
             case .like:
-                return "正在点赞"
+                return AppL10n.text("正在点赞")
             case .chickenLeg:
-                return "正在投放鸡腿"
+                return AppL10n.text("正在投放鸡腿")
             case .oppose:
-                return "正在反对"
+                return AppL10n.text("正在反对")
             }
         }
 
-        var alreadyActionSuffix: String {
+        /// 网站返回的原文，用于识别重复操作，不随界面语言变化。
+        var siteAlreadyActionText: String {
             switch self {
             case .like:
                 return "已点赞"
@@ -157,11 +158,25 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         }
 
         var postAlreadyToast: String {
-            "该帖子\(alreadyActionSuffix)"
+            switch self {
+            case .like:
+                return AppL10n.text("该帖子已点赞")
+            case .chickenLeg:
+                return AppL10n.text("该帖子已投放鸡腿")
+            case .oppose:
+                return AppL10n.text("该帖子已反对")
+            }
         }
 
         var commentAlreadyToast: String {
-            "该评论\(alreadyActionSuffix)"
+            switch self {
+            case .like:
+                return AppL10n.text("该评论已点赞")
+            case .chickenLeg:
+                return AppL10n.text("该评论已投放鸡腿")
+            case .oppose:
+                return AppL10n.text("该评论已反对")
+            }
         }
     }
 
@@ -171,6 +186,10 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
     private let router: PostDetailRouterProtocol
     private let visitedStore: VisitedPostStoreProtocol
     private let discussionEditor: NodeSeekDiscussionEditing
+    /// 从稍后阅读打开时，记住的页可能因评论被删而不存在，允许退回第 1 页。
+    private let fallsBackToFirstPage: Bool
+    /// 已退回第 1 页时，记着原来要打开的页码。
+    private var missingSavedPage: Int?
     private var isChangingPin = false
     private var isLoadingEditablePost = false
     /// 右上角刷新回到的页码：默认是进入详情时的页码，跳页后改为跳到的页。
@@ -202,8 +221,10 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         router: PostDetailRouterProtocol,
         initialPage: Int = 1,
         visitedStore: VisitedPostStoreProtocol = EmptyVisitedPostStore(),
-        discussionEditor: NodeSeekDiscussionEditing = WebViewNodeSeekDiscussionSubmitter()
+        discussionEditor: NodeSeekDiscussionEditing = WebViewNodeSeekDiscussionSubmitter(),
+        fallsBackToFirstPage: Bool = false
     ) {
+        self.fallsBackToFirstPage = fallsBackToFirstPage
         self.interactor = interactor
         self.router = router
         self.visitedStore = visitedStore
@@ -245,6 +266,27 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         let previousReloadPage = reloadPage
         reloadPage = targetPage
         reloadFromPage(targetPage, previousReloadPage: previousReloadPage)
+    }
+
+    func didTapJumpToLastCommentPage() {
+        guard let currentDetail else {
+            AppLog.debug(.postDetail, "忽略前往末页: 详情尚未完成首屏加载")
+            return
+        }
+        let target = Self.lastPageCandidate(of: currentDetail, loadedPage: currentPage)
+        AppLog.info(.postDetail, "前往末页: from=\(currentPage), target=\(target)")
+        didSelectCommentPage(target)
+    }
+
+    /// 末页取站点总页数、分页条最大页码和下一页中的最大值。
+    /// 新评论刚好让末页多出一页时不再追页：停在旧末页底部，列表会照常续上新的一页。
+    private static func lastPageCandidate(of detail: PostDetail, loadedPage: Int) -> Int {
+        max(
+            detail.totalPages ?? 1,
+            detail.pagination?.items.map(\.page).max() ?? 1,
+            detail.pagination?.nextPage ?? 1,
+            loadedPage
+        )
     }
 
     private func reloadFromPage(_ page: Int, previousReloadPage: Int? = nil) {
@@ -358,7 +400,7 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         let normalizedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard normalizedContent.isEmpty == false else {
             AppLog.warning(.postDetail, "Presenter 中止发送回复: 规范化后内容为空, elapsedMs=\(AppLog.elapsedMilliseconds(since: startedAt))")
-            view?.showError(message: "回复内容不能为空。")
+            view?.showError(message: AppL10n.text("回复内容不能为空。"))
             return
         }
 
@@ -473,7 +515,7 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         guard let detail = currentDetail, detail.isOwnPost, let postID = Int(detail.id) else { return }
         guard !isLoadingEditablePost else { return }
         isLoadingEditablePost = true
-        view?.showProgressToast(message: "正在读取原文…")
+        view?.showProgressToast(message: AppL10n.text("正在读取原文…"))
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -492,7 +534,7 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
     /// 修改只影响主楼：回到进入时的页码重新加载，表格会回到顶部。
     private func didSaveEditedPost() {
         refreshInitialPage()
-        view?.showToast(message: "已保存修改")
+        view?.showToast(message: AppL10n.text("已保存修改"))
     }
 
     func didTapEditComment(_ comment: Comment) {
@@ -504,7 +546,7 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
         guard !isLoadingEditablePost else { return }
         isLoadingEditablePost = true
         let page = EditableComment.page(forFloor: floor)
-        view?.showProgressToast(message: "正在读取原文…")
+        view?.showProgressToast(message: AppL10n.text("正在读取原文…"))
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -522,7 +564,7 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
 
     /// 只重新加载评论所在的那一页，原地替换，不打断当前阅读位置。
     private func didSaveEditedComment(page: Int) {
-        view?.showToast(message: "已保存修改")
+        view?.showToast(message: AppL10n.text("已保存修改"))
         scheduleCommentPageRefresh(page: page, reason: "编辑评论")
     }
 
@@ -678,7 +720,7 @@ class PostDetailPresenter: PostDetailPresenterProtocol {
     }
 
     private func handleReactionFailure(error: String, kind: ReactionKind) {
-        if error.contains(kind.alreadyActionSuffix) {
+        if error.contains(kind.siteAlreadyActionText) {
             view?.showToast(message: error)
             return
         }
@@ -705,6 +747,7 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
     }
 
     func didLoadPostDetail(_ response: PostDetailResponse) {
+        if response.detail.isRestricted, fallBackToFirstPageIfNeeded() { return }
         if let stalePage = staleInFlightPage, activeCommentPageRequest == nil {
             let loaded = max(1, response.detail.page)
             if loaded == stalePage, loaded != currentPage {
@@ -735,6 +778,8 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
 
         currentPage = handling.renderedDetail.page
         currentDetail = handling.renderedDetail
+        // 已读到内容，之后再要求登录也不该回到那个不存在的页。
+        if !response.detail.isRestricted { missingSavedPage = nil }
         currentDetail?.ownerPinnedCommentIDs = response.detail.ownerPinnedCommentIDs
         nextCommentPage = handling.renderedDetail.pagination?.nextPage
         fallbackFavoriteCollectedState = handling.renderedDetail.isFavoriteCollected
@@ -751,7 +796,7 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
             didApproachCommentEnd()
         } else if handling.shouldToastNoNewComments {
             AppLog.info(.postDetail, "详情评论到底更新无新评论: page=\(loadedPage), count=\(response.detail.comments.count)")
-            view?.showToast(message: "暂无新评论")
+            view?.showToast(message: AppL10n.text("暂无新评论"))
         }
     }
 
@@ -856,7 +901,25 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
         return CommentPageReplaceResult(detail: detail, usedFallback: true)
     }
 
+    /// 站点对不存在的页和无权查看的帖子都回同样的提示页，分不开；先改载第 1 页，仍看不了再照常提示。
+    private func fallBackToFirstPageIfNeeded() -> Bool {
+        guard fallsBackToFirstPage, currentDetail == nil, missingSavedPage == nil, reloadPage > 1 else { return false }
+        AppLog.info(.postDetail, "记住的评论页打不开，改为加载第 1 页: page=\(reloadPage)")
+        missingSavedPage = reloadPage
+        reloadPage = 1
+        currentPage = 1
+        interactor.loadPostDetail(page: 1)
+        return true
+    }
+
     func didRequireLogin(message: String) {
+        if fallBackToFirstPageIfNeeded() { return }
+        // 第 1 页也要登录，说明不是页码的问题；登录后刷新仍回到原来的页。
+        if let page = missingSavedPage {
+            missingSavedPage = nil
+            reloadPage = page
+            currentPage = page
+        }
         activeCommentPageRequest = nil
         nextCommentPage = nil
         commentPageTracker.reset()
@@ -872,7 +935,7 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
         if failedRequest?.showsFooterLoading == true {
             AppLog.warning(.postDetail, "详情评论加载更多失败: \(error)")
             view?.hideLoadingMoreComments()
-            view?.showFailureToast(message: "更多评论加载失败")
+            view?.showFailureToast(message: AppL10n.text("更多评论加载失败"))
             return
         }
         // 先恢复再收起加载：收起时页面会立即检查是否续页。
@@ -920,12 +983,12 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
             if let responseMessage, responseMessage.isEmpty == false {
                 toastMessage = responseMessage
             } else {
-                toastMessage = "评论已发布"
+                toastMessage = AppL10n.text("评论已发布")
             }
-            view?.showToast(message: toastMessage)
+            view?.showReplyPublishedToast(message: toastMessage, lastPageLoaded: true)
             scheduleCurrentPageRefreshAfterReplySubmission()
         } else {
-            view?.showToast(message: "评论已发布，可到最后一页查看")
+            view?.showReplyPublishedToast(message: AppL10n.text("评论已发布，可到最后一页查看"), lastPageLoaded: false)
         }
     }
 
@@ -962,7 +1025,7 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
         applyFavoriteState(isCollected: true, response: response)
         favoriteRollback = nil
         view?.setFavoriteSubmitting(false)
-        view?.showToast(message: "已收藏")
+        view?.showToast(message: AppL10n.text("已收藏"))
     }
 
     func didFailAddFavorite(error: String) {
@@ -978,7 +1041,7 @@ extension PostDetailPresenter: PostDetailInteractorOutput {
         applyFavoriteState(isCollected: false, response: response)
         favoriteRollback = nil
         view?.setFavoriteSubmitting(false)
-        view?.showToast(message: "已取消收藏")
+        view?.showToast(message: AppL10n.text("已取消收藏"))
     }
 
     func didFailRemoveFavorite(error: String) {

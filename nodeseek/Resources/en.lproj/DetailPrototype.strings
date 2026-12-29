@@ -47,7 +47,6 @@
 "thread-paused-without-total" = "%ld found · Checked to page %ld";
 "thread-completed-count-one" = "1 reply found";
 "thread-completed-count" = "%ld replies found";
-"thread-completed-empty" = "Done · No replies";
 "thread-failed-partial" = "%ld found · %@";
 "thread-continue" = "Continue";
 "thread-retry" = "Retry";
@@ -96,3 +95,6 @@
 "pin-success" = "Reply pinned";
 "unpin-success" = "Reply unpinned";
 "reply-preview" = "Preview reply";
+"reply-published-go-last-page" = "Reply posted. Go to last page";
+"reply-published-go-last-page-hint" = "Jumps to the bottom of the last page";
+"last-page-loading" = "Going to last page";

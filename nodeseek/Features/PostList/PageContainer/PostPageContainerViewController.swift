@@ -19,8 +19,10 @@ protocol PostPageContainerViewControllerDelegate: AnyObject {
 final class PostPageContainerViewController: UIViewController {
 
     weak var eventDelegate: PostPageContainerViewControllerDelegate?
+    var onListAppear: ((UIScrollView) -> Void)?
     /// 当前分类列表的纵向滚动，用于首页悬浮按钮跟随滚动显隐。
     var onListScroll: ((UIScrollView) -> Void)?
+    var onListEndDragging: ((CGFloat) -> Void)?
 
     private(set) var categories: [PostListCategoryItem] = []
     private(set) var hostViewControllers: [PostListCategoryItem: PostListHostViewController] = [:]
@@ -71,8 +73,18 @@ final class PostPageContainerViewController: UIViewController {
                     delegate: self
                 )
                 newHosts[category] = host
-                host.onListScroll = { [weak self] scrollView in
-                    self?.onListScroll?(scrollView)
+                host.onListAppear = { [weak self, weak host] list in
+                    guard let self, currentCategory == category, hostViewControllers[category] === host else { return }
+                    onListAppear?(list)
+                }
+                host.onListScroll = { [weak self, weak host] scrollView in
+                    // 其他分类加载数据或回顶时也会滚动，不能影响当前页的发帖按钮和底部栏
+                    guard let self, currentCategory == category, hostViewControllers[category] === host else { return }
+                    onListScroll?(scrollView)
+                }
+                host.onEndDragging = { [weak self, weak host] velocity in
+                    guard let self, currentCategory == category, hostViewControllers[category] === host else { return }
+                    onListEndDragging?(velocity)
                 }
             }
         }

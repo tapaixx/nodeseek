@@ -2,6 +2,15 @@ import UIKit
 
 extension ProbeFetchError {
     func message(forAdapter adapterID: String? = nil) -> String {
+        if adapterID == "nezha" {
+            switch self {
+            case .privateSite:
+                return NSLocalizedString("此面板需要登录。仅哪吒 V2 支持使用 API Token。", tableName: "Probe", comment: "")
+            case .unauthorized:
+                return NSLocalizedString("API Token 无效或已撤销，请重新验证。", tableName: "Probe", comment: "")
+            default: break
+            }
+        }
         if adapterID == "komari" {
             switch self {
             case .privateSite:
@@ -13,19 +22,21 @@ extension ProbeFetchError {
             }
         }
         switch self {
-        case .privateSite: return "面板未对游客公开，无法读取。请在面板后台开启公开访问（Komari 为关闭“私有站点”）。"
+        case .privateSite: return AppL10n.text("面板未对游客公开，无法读取。请在面板后台开启公开访问（Komari 为关闭“私有站点”）。")
         case .unauthorized:
             if adapterID == "monitor" {
                 return "面板需要登录或登录已过期。极简探针可在编辑页登录账户后重试。"
             }
-            return "面板拒绝访问，可能未对游客公开。"
+            return AppL10n.text("面板拒绝访问，可能未对游客公开。")
+        case .upgradeFailed: return NSLocalizedString("请检查面板的 WebSocket 转发设置。", tableName: "Probe", comment: "")
+        case .forbidden: return NSLocalizedString("请授予 API Token 清单读取权限。", tableName: "Probe", comment: "")
         case .credentialUnavailable:
             return NSLocalizedString("无法读取或更新本机探针凭据，请重试。", tableName: "Probe", comment: "")
-        case .humanVerification: return "面板开启了人机验证，App 无法读取。请在面板后台关闭人机验证。"
-        case .nodeNotFound: return "节点不存在或对游客隐藏。"
-        case .unsupported: return "面板版本过旧或类型不匹配，暂不支持。"
-        case .unreachable: return "无法连接面板，请检查地址和网络。"
-        case .decoding: return "面板返回的数据无法识别。"
+        case .humanVerification: return AppL10n.text("面板开启了人机验证，App 无法读取。请在面板后台关闭人机验证。")
+        case .nodeNotFound: return AppL10n.text("节点不存在或对游客隐藏。")
+        case .unsupported: return AppL10n.text("面板版本过旧或类型不匹配，暂不支持。")
+        case .unreachable: return AppL10n.text("无法连接面板，请检查地址和网络。")
+        case .decoding: return AppL10n.text("面板返回的数据无法识别。")
         }
     }
 
@@ -62,26 +73,19 @@ struct ProbeCardSpotlight: Equatable {
     var percent: Double?
 
     static func pick(from items: [ProbeListEntry], now: Date) -> ProbeCardSpotlight? {
-        let offline = items.filter { !$0.isStale && $0.server.availability == .offline }
-        // 多台离线时显示最近掉线的那台，通常最值得先看。
-        if let first = offline.max(by: { ($0.server.status?.sampledAt ?? .distantPast) < ($1.server.status?.sampledAt ?? .distantPast) }) {
-            var parts = first.server.status?.sampledAt.map { [ProbeFormat.relative($0, now: now)] } ?? []
-            if offline.count > 1 { parts.append("共 \(offline.count) 台") }
-            let detail = parts.joined(separator: " · ")
-            return ProbeCardSpotlight(kind: .offline, entryID: first.id, title: Self.title(first), detail: detail, percent: nil)
+        switch ProbeResourceSpotlight.pick(from: items) {
+        case let .offline(entry, count):
+            var parts = entry.server.status?.sampledAt.map { [ProbeFormat.relative($0, now: now)] } ?? []
+            if count > 1 { parts.append(AppL10n.format("共 %@ 台", count)) }
+            return ProbeCardSpotlight(kind: .offline, entryID: entry.id, title: Self.title(entry),
+                                      detail: parts.joined(separator: " · "), percent: nil)
+        case let .busiest(entry, metric, percent):
+            let value = ProbeFormat.percent(percent, decimals: percent < 10 ? 1 : 0)
+            return ProbeCardSpotlight(kind: .busiest, entryID: entry.id, title: Self.title(entry),
+                                      detail: "\(AppL10n.text(metric)) \(value)%", percent: percent)
+        case nil:
+            return nil
         }
-        // 最忙：取 CPU / 内存 / 硬盘里用量最高的那一项。
-        var best: (ProbeListEntry, String, Double)?
-        for entry in items where !entry.isStale && entry.server.availability == .online {
-            guard let metrics = entry.server.status?.metrics else { continue }
-            let values: [(String, Double?)] = [("CPU", metrics.cpuPercent), ("内存", metrics.memPercent), ("硬盘", metrics.diskPercent)]
-            for case let (name, value?) in values where value > (best?.2 ?? -1) {
-                best = (entry, name, value)
-            }
-        }
-        guard let (entry, name, value) = best else { return nil }
-        return ProbeCardSpotlight(kind: .busiest, entryID: entry.id, title: Self.title(entry),
-                                  detail: "\(name) \(ProbeFormat.percent(value, decimals: value < 10 ? 1 : 0))%", percent: value)
     }
 
     private static func title(_ entry: ProbeListEntry) -> String {
@@ -116,8 +120,11 @@ final class ProbeMonitorViewModel {
     private(set) var selectedInstanceID: UUID?
     /// key 为 entry.id，值为最近一小时的 CPU 百分比。
     private(set) var trends: [String: [Double]] = [:]
+    private var latencyTasks = Set<String>()
     private var trendTasks: Set<String> = []
     private var refreshTask: Task<Void, Never>?
+    private var needsWidgetReload = true
+    private let reloadWidgets: @MainActor () -> Void
 
     var filter: ProbeListFilter = .all { didSet { rearrange() } }
     var query = "" { didSet { rearrange() } }
@@ -132,9 +139,11 @@ final class ProbeMonitorViewModel {
     static let didUpdateNotification = Notification.Name("ProbeMonitorViewModel.didUpdate")
     var onTrendChange: ((String) -> Void)?
 
-    init(store: ProbeInstanceStore = .shared, service: ProbeFetching = ProbeService.shared, now: @escaping () -> Date = Date.init) {
+    init(store: ProbeInstanceStore = .shared, service: ProbeFetching = ProbeService.shared,
+         reloadWidgets: @escaping @MainActor () -> Void = ProbeSharedStorage.reloadWidgets, now: @escaping () -> Date = Date.init) {
         self.store = store
         self.service = service
+        self.reloadWidgets = reloadWidgets
         self.now = now
         for instance in store.instances {
             states[instance.id] = InstanceState(snapshot: store.snapshot(for: instance.id))
@@ -167,19 +176,19 @@ final class ProbeMonitorViewModel {
         let date = now()
         return instances.map { instance in
             let state = states[instance.id]
-            let hasError = state?.lastError != nil
+            let hasError = state?.lastError != nil || instance.nezhaFailure != nil
+            let items = entries.filter { $0.instanceID == instance.id }
             let updated: String
             if hasError {
-                updated = "连接失败"
-            } else if let fetched = state?.snapshot?.fetchedAt {
-                updated = ProbeFormat.relative(fetched, now: date)
+                updated = AppL10n.text("连接失败")
+            } else if let snapshot = state?.snapshot {
+                updated = ProbeFormat.relative(snapshot.updatedAt(in: items), now: date)
             } else {
-                updated = isRefreshing ? "加载中" : "尚未加载"
+                updated = isRefreshing ? AppL10n.text("加载中") : AppL10n.text("尚未加载")
             }
-            let items = entries.filter { $0.instanceID == instance.id }
-            // 均值只算在线且数据未过期的服务器，离线时保留的旧数值会拉偏结果。
-            let live = items.filter { !$0.isStale && $0.server.availability == .online }.compactMap { $0.server.status?.metrics }
-            let typeName = ProbeAdapterRegistry.shared.engine(id: instance.adapterID)?.spec.name ?? instance.adapterID
+            let averages = ProbeResourceAverages(entries: items)
+            let typeName = instance.adapterID == "nezha" ? NSLocalizedString("哪吒", tableName: "Probe", comment: "")
+                : ProbeAdapterRegistry.shared.engine(id: instance.adapterID)?.spec.name ?? instance.adapterID
             let host = instance.baseURL.host ?? ""
             let subtitle = host.isEmpty || host == instance.name.lowercased() ? typeName : "\(typeName) · \(host)"
             return ProbeCard(
@@ -190,16 +199,12 @@ final class ProbeMonitorViewModel {
                 hasError: hasError,
                 isSelected: instance.id == selected,
                 subtitle: subtitle,
-                averageCPU: Self.average(live.compactMap(\.cpuPercent)),
-                averageMemory: Self.average(live.compactMap(\.memPercent)),
-                averageDisk: Self.average(live.compactMap(\.diskPercent)),
+                averageCPU: averages.cpu,
+                averageMemory: averages.memory,
+                averageDisk: averages.disk,
                 spotlight: ProbeCardSpotlight.pick(from: items, now: date)
             )
         }
-    }
-
-    private static func average(_ values: [Double]) -> Double? {
-        values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
     }
 
     var usesCompactList: Bool {
@@ -216,14 +221,10 @@ final class ProbeMonitorViewModel {
         return [.all: summary.total, .offline: summary.offline, .alert: summary.alerts]
     }
 
-    /// 当前探针最近一次成功的时间。
+    /// 当前探针可见节点的最近采样时间。
     var lastUpdated: Date? {
         guard let id = selectedInstance?.id else { return nil }
-        return states[id]?.snapshot?.fetchedAt
-    }
-
-    func fetchedAt(for instanceID: UUID) -> Date? {
-        states[instanceID]?.snapshot?.fetchedAt
+        return states[id]?.snapshot?.updatedAt(in: visibleEntries)
     }
 
     /// 当前卡片对应的失败说明。其它探针的失败留在各自卡片上。
@@ -269,6 +270,10 @@ final class ProbeMonitorViewModel {
     /// 配置变更后同步状态：新增的探针加载缓存，删除的探针清理。
     func reloadInstances() {
         let known = Set(states.keys)
+        for instance in instances where states[instance.id]?.snapshot?.configurationID != instance.configurationID {
+            states[instance.id] = nil
+            trends = trends.filter { !$0.key.hasPrefix(instance.id.uuidString + "/") }
+        }
         let ids = Set(instances.map(\.id))
         states = states.filter { ids.contains($0.key) }
         for instance in instances where states[instance.id] == nil {
@@ -292,6 +297,7 @@ final class ProbeMonitorViewModel {
     }
 
     func refresh(reloadNodes: Bool = false) async {
+        if reloadNodes { needsWidgetReload = true }
         if let refreshTask {
             await refreshTask.value
             return
@@ -307,13 +313,17 @@ final class ProbeMonitorViewModel {
         let targets = instances
         guard !targets.isEmpty else { return }
         let generation = backgroundGeneration
+        if autoRefreshClients > 0 && !isInBackground {
+            await service.watchNezha(Set(targets.filter { $0.adapterID == "nezha" && $0.authMode == .guest }.map(\.id)))
+        }
         isRefreshing = true
         let service = service
         let results = await withTaskGroup(of: (UUID, Result<ProbeSnapshot, ProbeFetchError>?).self) { group in
             for instance in targets {
                 group.addTask {
                     do {
-                        return (instance.id, .success(try await service.snapshot(for: instance, reloadNodes: reloadNodes)))
+                        let snapshot = try await service.snapshot(for: instance, reloadNodes: reloadNodes, includePingTasks: true)
+                        return (instance.id, .success(snapshot))
                     } catch is CancellationError {
                         return (instance.id, nil)
                     } catch {
@@ -325,17 +335,36 @@ final class ProbeMonitorViewModel {
             for await result in group { collected.append(result) }
             return collected
         }
+        var shouldReloadWidgets = false
         for (id, result) in results {
-            guard store.instance(id: id) != nil, let result else { continue }
+            guard let target = targets.first(where: { $0.id == id }), store.isCurrent(target), let result else { continue }
             switch result {
-            case .success(let snapshot):
+            case .success(let fetched):
+                let snapshot = store.saveSnapshot(fetched, for: id)
+                if needsWidgetReload || states[id]?.lastError != nil || states[id]?.snapshot?.pingTasks != snapshot.pingTasks {
+                    shouldReloadWidgets = true
+                }
+                if target.adapterID == "nezha" {
+                    let prefix = id.uuidString + "/"
+                    trends = trends.filter { key, _ in
+                        !key.hasPrefix(prefix) || snapshot.statuses[String(key.dropFirst(prefix.count))] != nil
+                    }
+                }
                 states[id] = InstanceState(snapshot: snapshot, lastError: nil)
-                store.saveSnapshot(snapshot, for: id)
             case .failure(let error):
                 // 请求途中切到了后台：失败是系统中断连接造成的，不算面板连不上。
                 guard generation == backgroundGeneration else { continue }
+                if target.nezhaFailure != nil {
+                    shouldReloadWidgets = shouldReloadWidgets || states[id]?.lastError != error
+                    trends = trends.filter { !$0.key.hasPrefix(id.uuidString + "/") }
+                }
                 states[id, default: InstanceState()].lastError = error
             }
+        }
+        // 等本轮所有面板写完再通知一次，避免每次自动轮询都触发小组件请求。
+        if shouldReloadWidgets {
+            needsWidgetReload = false
+            reloadWidgets()
         }
         isRefreshing = false
         rebuild()
@@ -374,6 +403,7 @@ final class ProbeMonitorViewModel {
 
     private func startLoopIfNeeded() {
         guard autoRefreshClients > 0, !isInBackground, autoRefreshTask == nil else { return }
+        needsWidgetReload = true
         autoRefreshTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refresh()
@@ -386,6 +416,7 @@ final class ProbeMonitorViewModel {
     private func stopLoop() {
         autoRefreshTask?.cancel()
         autoRefreshTask = nil
+        Task { [service] in await service.watchNezha([]) }
     }
 
     @objc private func appDidEnterBackground() {
@@ -410,7 +441,32 @@ final class ProbeMonitorViewModel {
 
     // MARK: - 趋势
 
-    /// 列表滚动到某行时调用，只为可见行请求历史数据；服务层有缓存和并发合并。
+    /// 列表和详情只为可见节点取延迟，不阻塞整张面板的实时刷新。
+    func loadLatencies(for entry: ProbeListEntry) {
+        guard !entry.isStale, let instance = store.instance(id: entry.instanceID), instance.adapterID == "nezha",
+              instance.nezhaFailure == nil, latencyTasks.insert(entry.id).inserted else { return }
+        let node = entry.server.node.id
+        Task { [weak self, service] in
+            let samples = try? await service.latencies(for: instance, nodeID: node)
+            guard let self else { return }
+            latencyTasks.remove(entry.id)
+            guard store.isCurrent(instance), var snapshot = states[instance.id]?.snapshot, snapshot.statuses[node] != nil else { return }
+            if let failure = instance.nezhaFailure {
+                states[instance.id]?.lastError = failure
+                rebuild()
+                notify()
+                return
+            }
+            guard let samples, snapshot.statuses[node]?.latencies != samples else { return }
+            snapshot.statuses[node]?.latencies = samples
+            store.confirmLatencies(samples, for: node, in: instance)
+            states[instance.id]?.snapshot = snapshot
+            rebuild()
+            onTrendChange?(entry.id)
+            NotificationCenter.default.post(name: Self.didUpdateNotification, object: self)
+        }
+    }
+
     func loadTrend(for entry: ProbeListEntry) {
         guard trendTasks.insert(entry.id).inserted, let instance = store.instance(id: entry.instanceID) else { return }
         let service = service
@@ -418,6 +474,7 @@ final class ProbeMonitorViewModel {
             let points = (try? await service.history(for: instance, nodeID: entry.server.node.id, hours: 1)) ?? []
             guard let self else { return }
             trendTasks.remove(entry.id)
+            guard store.isCurrent(instance), instance.nezhaFailure == nil else { return }
             let values = points.compactMap(\.metrics.cpuPercent)
             guard trends[entry.id] != values else { return }
             trends[entry.id] = values
@@ -471,7 +528,7 @@ final class ProbeMonitorViewModel {
         let date = now()
         entries = instances.flatMap { instance -> [ProbeListEntry] in
             guard let state = states[instance.id], let snapshot = state.snapshot else { return [] }
-            let isStale = state.lastError != nil || date.timeIntervalSince(snapshot.fetchedAt) > staleInterval
+            let isStale = state.lastError != nil || instance.nezhaFailure != nil || date.timeIntervalSince(snapshot.fetchedAt) > staleInterval
             return ProbeListEntry.entries(instance: instance, snapshot: snapshot, isStale: isStale)
         }
         rearrange()
