@@ -128,6 +128,7 @@ nonisolated struct PostDetail: Equatable, Sendable {
     let avatarURL: URL?
     let authorProfileURL: URL?
     let metadataText: String?
+    let detailedMetadataText: String?
     let contentHTML: String
     let visibleMarkdown: String?
     let signatureHTML: String?
@@ -159,6 +160,7 @@ nonisolated struct PostDetail: Equatable, Sendable {
         avatarURL: URL?,
         authorProfileURL: URL? = nil,
         metadataText: String?,
+        detailedMetadataText: String? = nil,
         contentHTML: String,
         visibleMarkdown: String? = nil,
         signatureHTML: String? = nil,
@@ -187,6 +189,7 @@ nonisolated struct PostDetail: Equatable, Sendable {
         self.avatarURL = avatarURL
         self.authorProfileURL = authorProfileURL
         self.metadataText = metadataText
+        self.detailedMetadataText = detailedMetadataText
         self.contentHTML = contentHTML
         self.visibleMarkdown = visibleMarkdown
         self.signatureHTML = signatureHTML
@@ -301,6 +304,17 @@ nonisolated struct Comment: Equatable, Sendable {
     let floorText: String?
     let createdAtText: String?
     let createdAtTitleText: String?
+
+    /// 优先展示精确到秒的完整发帖时间（来自 `<time title="YYYY-MM-DD HH:mm:ss">`），缺失时回退相对时间。
+    var displayCreatedAtText: String? {
+        if let exact = createdAtTitleText?.trimmingCharacters(in: .whitespacesAndNewlines), !exact.isEmpty {
+            return exact
+        }
+        if let fallback = createdAtText?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
+            return fallback
+        }
+        return nil
+    }
     let contentHTML: String
     let signatureHTML: String?
     let isPinnedCopy: Bool

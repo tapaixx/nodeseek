@@ -51,6 +51,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
     private var disclosures: [String: DetailBlockStack.DisclosureState] = [:]
     private var tabSelections: [TabGroup: Int] = [:]
     private var expandedSignatureKeys: Set<String> = []
+    private var expandedAuthorJoinDateKeys: Set<String> = []
     private let cache = NSCache<NSString, CachedText>()
     private var requestedPage: Int?
     private var retryOnNextDrag = false
@@ -119,7 +120,10 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
                                                name: RulingHistoryAvailability.didChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(authorProfileMetaDidUpdate(_:)),
                                                name: PostAuthorProfileMetaStore.didUpdateNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(sellerBadgesDidUpdate),
+                                               name: NodeSeekSellerBadgeStore.didChangeNotification, object: nil)
         _ = RulingHistoryAvailability.shared
+        NodeSeekSellerBadgeStore.shared.refreshIfNeeded()
         cache.totalCostLimit = 24 * 1024 * 1024
         cache.countLimit = 80
     }
@@ -195,7 +199,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         data.apply(snapshot, animatingDifferences: false)
     }
 
-    /// 异步拿到作者等级与注册时间后，就地更新可见楼层的等级微胶囊与注册时间小字，不重建正文与签名。
+    /// 异步拿到作者等级与注册时间后，就地更新可见楼层的等级微胶囊，不重建正文与签名。
     @objc private func authorProfileMetaDidUpdate(_ notification: Notification) {
         guard let uid = notification.userInfo?[PostAuthorProfileMetaStore.updatedUIDUserInfoKey] as? Int else { return }
         let meta = PostAuthorProfileMetaStore.shared.cachedMeta(for: uid)
@@ -204,6 +208,21 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
                   cell.authorID == uid,
                   let key = cell.request?.id else { continue }
             cell.updateAuthorMeta(rank: meta?.rank, joinDateText: meta?.joinDateText())
+            heights[key]?.isSettled = false
+            updateHeight(cell, key: key)
+        }
+    }
+
+    @objc private func sellerBadgesDidUpdate() {
+        guard let page else { return }
+        for path in view.indexPathsForVisibleItems {
+            guard let cell = view.cellForItem(at: path) as? DetailFloorListCell,
+                  let key = cell.request?.id else { continue }
+            let sellerBadge = NodeSeekSellerBadgeStore.shared.badge(forUID: cell.authorID)
+            cell.updateSellerBadge(sellerBadge) { [weak page] in
+                guard let sellerBadge else { return }
+                SellerTagDetailSheetViewController.present(badge: sellerBadge, from: page)
+            }
             heights[key]?.isSettled = false
             updateHeight(cell, key: key)
         }
@@ -246,6 +265,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         disclosures = disclosures.filter { currentKeys.contains($0.key) }
         tabSelections = tabSelections.filter { currentKeys.contains($0.key.floor) }
         expandedSignatureKeys = expandedSignatureKeys.filter { currentKeys.contains($0) }
+        expandedAuthorJoinDateKeys = expandedAuthorJoinDateKeys.filter { currentKeys.contains($0) }
         // 预估值在一次加载内保持不变，否则视图尺寸变化会挪动已定位的锚点。
         // 带锚点或翻页打开时主楼可能横跨视口顶部，量完缩短会把目标楼层挤出屏幕，仍按小值预估。
         let opensAtTop = page.currentPage == 1 && page.pendingInitialAnchorID == nil && !page.pendingPageJumpScroll
@@ -350,7 +370,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             author = header.authorName
             badges = header.authorBadgeTexts
             showsRiskWarning = page.authorRiskWarningPostID == header.postID
-            time = header.metadataText.map(PostListCategory.localizingCategories(in:))
+            time = header.displayMetadataText.map(PostListCategory.localizingCategories(in:))
             signature = header.signatureHTML
         case .comment(let index):
             let value = page.comments[index]
@@ -361,7 +381,7 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
             isPoster = value.isPoster
             isHot = value.isHot
             floor = value.floorText?.trimmingCharacters(in: .whitespacesAndNewlines)
-            time = value.createdAtText
+            time = value.displayCreatedAtText
             signature = value.signatureHTML
         case .replyPagination:
             let cell = list.dequeueReusableCell(withReuseIdentifier: "reply-pages", for: path) as! DetailReplyPaginationCell
@@ -420,13 +440,43 @@ final class PostDetailCollectionList: NSObject, UICollectionViewDelegateFlowLayo
         if let authorID {
             PostAuthorProfileMetaStore.shared.prefetchIfNeeded(uid: authorID, referer: page.baseURL)
         }
+        let sellerBadge = NodeSeekSellerBadgeStore.shared.badge(forUID: authorID)
+        let isJoinExpanded = expandedAuthorJoinDateKeys.contains(key)
+        cell.onJoinDateExpansionChange = { [weak self, weak cell] expanded in
+            guard let self else { return }
+            if expanded {
+                self.expandedAuthorJoinDateKeys.insert(key)
+            } else {
+                self.expandedAuthorJoinDateKeys.remove(key)
+            }
+            self.heights[key]?.isSettled = false
+            if let cell, cell.request == request {
+                self.updateHeight(cell, key: key)
+            }
+        }
         cell.configureRulingEntry(perform: RulingHistoryEntry.action(
             authorName: author, profileURL: authorProfileURL,
             avatarURL: authorAvatarURL, badges: badges, from: page
         ) { [weak page] in page?.handleContentLinkTap($0) })
-        cell.configureHeader(title: title, requiredLevel: requiredLevel, name: author, isPoster: isPoster, badges: badges, time: time,
-                             floor: floor, isHot: isHot, isPinnedCopy: comment?.isPinnedCopy == true, showsRiskWarning: showsRiskWarning,
-                             authorRank: authorMeta?.rank, authorJoinDateText: authorMeta?.joinDateText())
+        cell.configureHeader(
+            title: title,
+            requiredLevel: requiredLevel,
+            name: author,
+            isPoster: isPoster,
+            badges: badges,
+            time: time,
+            floor: floor,
+            isHot: isHot,
+            isPinnedCopy: comment?.isPinnedCopy == true,
+            showsRiskWarning: showsRiskWarning,
+            authorRank: authorMeta?.rank,
+            authorJoinDateText: authorMeta?.joinDateText(),
+            isJoinDateExpanded: isJoinExpanded,
+            sellerBadge: sellerBadge,
+            onTapSellerBadge: sellerBadge.map { badge in
+                { [weak page] in SellerTagDetailSheetViewController.present(badge: badge, from: page) }
+            }
+        )
         let sourceFloor = comment.flatMap(CommentReplyRelationParser.floorNumber(for:)) ?? 0
         cell.body.onLink = { [weak page] in page?.handleContentLinkTap($0, floor: sourceFloor) }
         cell.body.onSignatureLinks = { [weak page] in page?.handleSignatureLinkCandidatesTap($0) }

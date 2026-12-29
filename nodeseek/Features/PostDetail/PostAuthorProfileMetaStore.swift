@@ -12,7 +12,7 @@ nonisolated struct PostAuthorProfileMeta: Codable, Equatable, Sendable {
     }
 
     func joinDateText(timeZone: TimeZone = .current) -> String? {
-        createdAt.map { "\(Self.formatJoinDate($0, timeZone: timeZone)) 注册" }
+        createdAt.map { "注册 \(Self.formatJoinDate($0, timeZone: timeZone))" }
     }
 
     /// 紧凑小字摘要，例如「Lv4 · 2023-05-12 注册」。

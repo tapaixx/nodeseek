@@ -493,6 +493,7 @@ final class DetailCollectionTests: XCTestCase {
     private func pagingWindow(for page: UIViewController) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         window.rootViewController = page
         window.makeKeyAndVisible()
         return window
@@ -778,7 +779,7 @@ final class DetailCollectionTests: XCTestCase {
         XCTAssertEqual(reconfigured.bounds.height, height, accuracy: 1)
     }
 
-    /// 签名默认折叠、点击展开与收起，以及作者等级和注册时间小字显示。
+    /// 签名默认折叠、精确发帖时间展示、注册时间默认折叠并支持点击等级胶囊展开/收起，以及卖家标签展示。
     func testSignatureStartsCollapsedAndAuthorMetaDisplays() async throws {
         let settings = PostSignatureDisplaySettings.shared
         let previous = settings.showsSignatures
@@ -790,6 +791,18 @@ final class DetailCollectionTests: XCTestCase {
         metaStore.store(PostAuthorProfileMeta(uid: 53619, rank: 4, createdAt: joinDate, fetchedAt: Date()))
         defer { metaStore.clearCache() }
 
+        let sellerStore = NodeSeekSellerBadgeStore.shared
+        let sellerSnapshot = try NodeSeekSellerDirectory.parseSnapshot(
+            metaData: """
+            {"labels":{"flip":{"name":"倒买倒卖","color":"#c0392b"},"bulk_sell":{"name":"多台出货","color":"#a96500"}}}
+            """.data(using: .utf8),
+            badgesData: """
+            {"53619":{"name":"Alice","tags":[{"code":"flip","level":"strong"},{"code":"bulk_sell","level":"weak"}],"primary":"flip","sells":6,"buys":2,"done":5,"deleted":2}}
+            """.data(using: .utf8)!
+        )
+        sellerStore.applySnapshotForTesting(sellerSnapshot)
+        defer { sellerStore.applySnapshotForTesting(.empty) }
+
         let page = PostDetailViewController(presenter: SpyPostDetailPresenter())
         let window = try pagingWindow(for: page)
         defer { window.isHidden = true; window.rootViewController = nil }
@@ -799,12 +812,14 @@ final class DetailCollectionTests: XCTestCase {
             avatarURL: URL(string: "https://www.nodeseek.com/avatar/53619.png"),
             authorProfileURL: URL(string: "https://www.nodeseek.com/space/53619"),
             floorText: "#11", createdAtText: "3min ago",
+            createdAtTitleText: "2026-12-28 14:32:10",
             contentHTML: "<p>正文内容</p>", signatureHTML: "<p>我的个人签名</p>",
             markdown: "正文内容", hasVisibleMarkdown: true
         )
         page.render(detail: PostDetail(
             id: "1", title: "测试", authorName: "Bob", avatarURL: nil,
-            metadataText: nil, contentHTML: "主帖", visibleMarkdown: "主帖", comments: [comment]
+            metadataText: "5min ago · 日常", detailedMetadataText: "2026-12-28 14:30:00 · 日常",
+            contentHTML: "主帖", visibleMarkdown: "主帖", comments: [comment]
         ))
         let list = try XCTUnwrap(page.collectionList.view)
         window.layoutIfNeeded()
@@ -812,13 +827,25 @@ final class DetailCollectionTests: XCTestCase {
         let cell = try await waitForCell(list, at: path)
         for _ in 0..<100 where !cell.isSettled { try await Task.sleep(nanoseconds: 10_000_000) }
 
-        // 作者等级微胶囊与注册时间小字各自独立展示
+        // 发帖时间直接展示精确时间且不含注册时间；注册时间默认折叠在等级胶囊内，点击 Lv4 展开/收起
         let levelBadge = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-author-level-badge" } as? UILabel)
         XCTAssertFalse(levelBadge.isHidden)
         XCTAssertEqual(levelBadge.text, "Lv4")
         let metaLabel = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "detail-floor-metadata" } as? UILabel)
         let metaText = metaLabel.attributedText?.string ?? metaLabel.text ?? ""
-        XCTAssertTrue(metaText.contains("2023-05-12 注册"))
+        XCTAssertEqual(metaText, "2026-12-28 14:32:10")
+        XCTAssertFalse(metaText.contains("注册"))
+
+        cell.levelBadgeTapped()
+        XCTAssertEqual(levelBadge.text, "Lv4 · 注册 2023-05-12")
+        cell.levelBadgeTapped()
+        XCTAssertEqual(levelBadge.text, "Lv4")
+
+        // 卖家标签胶囊正常渲染
+        let sellerBadgeView = try XCTUnwrap(allSubviews(cell.contentView).first { $0.accessibilityIdentifier == "seller-tag-badge" } as? SellerTagBadgeButton)
+        XCTAssertFalse(sellerBadgeView.isHidden)
+        XCTAssertEqual(sellerBadgeView.currentBadge?.badgeTitleText, "倒买倒卖 +1")
+        XCTAssertEqual(sellerBadgeView.currentBadge?.deletedSuffixText, "已删 2")
 
         // 签名默认折叠，未挂载签名内容，点击展开后再挂载，再次点击收起
         let expandToggle = try XCTUnwrap(allSubviews(cell.contentView).compactMap { $0 as? UIButton }.first { !$0.isHidden && $0.accessibilityIdentifier == "detail-signature-toggle" })

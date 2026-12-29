@@ -31,6 +31,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     private let floorNumber = UILabel()
     private let timestamp = UILabel()
     private let levelBadge = AuthorLevelBadgeLabel()
+    private let sellerBadgeButton = SellerTagBadgeButton()
     private let posterBadge = UILabel()
     private let badgeRow = UIStackView()
     /// 作者标签放不下时折到下一行。
@@ -51,6 +52,10 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     private var storedIsReply = false
     private var storedHasBadges = false
     private var storedBadgeCount = 0
+    private var storedAuthorRank: Int?
+    private var storedJoinDateText: String?
+    private var isJoinDateExpanded = false
+    var onJoinDateExpansionChange: ((Bool) -> Void)?
     var authorID: Int?
     var textIndent: CGFloat = 0
     let stack = UIStackView()
@@ -162,6 +167,9 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         // 作者名、楼主、状态标签各自独立，作者名过长时先换行，标签保持完整。
         metadata.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         levelBadge.isHidden = true
+        levelBadge.isUserInteractionEnabled = true
+        levelBadge.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(levelBadgeTapped)))
+        sellerBadgeButton.isHidden = true
         posterBadge.accessibilityIdentifier = "detail-poster-badge"
         posterBadge.text = DetailListStrings.text("poster")
         posterBadge.textColor = .systemOrange
@@ -174,7 +182,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         threadButton.isHidden = true
         threadButton.accessibilityLabel = DetailListStrings.text("thread-replies")
         threadButton.addTarget(self, action: #selector(threadButtonTapped), for: .touchUpInside)
-        for view in [levelBadge, posterBadge, badgeRow, floorBadge, threadButton] as [UIView] {
+        for view in [levelBadge, sellerBadgeButton, posterBadge, badgeRow, floorBadge, threadButton] as [UIView] {
             view.setContentHuggingPriority(.required, for: .horizontal)
             view.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
@@ -250,12 +258,18 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
 
     func configureHeader(title: String?, requiredLevel: Int?, name: String, isPoster: Bool = false, badges: [String], time: String?,
                          floor: String?, isHot: Bool = false, isPinnedCopy: Bool = false, showsRiskWarning: Bool = false,
-                         authorRank: Int? = nil, authorJoinDateText: String? = nil, authorMetaText: String? = nil) {
+                         authorRank: Int? = nil, authorJoinDateText: String? = nil, isJoinDateExpanded: Bool = false,
+                         sellerBadge: NodeSeekSellerDirectory.ResolvedBadge? = nil, onTapSellerBadge: (() -> Void)? = nil,
+                         authorMetaText: String? = nil) {
         let isReply = title == nil
         storedIsReply = isReply
         storedHasBadges = !badges.isEmpty
         storedBadgeCount = badges.count
         storedTimeText = time
+        storedAuthorRank = authorRank
+        let resolvedJoinText = authorJoinDateText ?? authorMetaText
+        storedJoinDateText = resolvedJoinText
+        self.isJoinDateExpanded = isJoinDateExpanded
         let hasAuthor = AuthorDisplayPolicy.isDisplayable(name)
         // 详情只跟随 App 内字号设置，与正文一致，不随系统字号缩放。
         let small = AppTypography.commentMetadataFont()
@@ -264,21 +278,12 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         let author = NSMutableAttributedString(string: hasAuthor ? name : "", attributes: [
             .font: authorFont, .foregroundColor: isReply ? ReadingColors.text : UIColor.secondaryLabel
         ])
-        // 主楼没有状态标签时，发布信息跟在作者名后；有标签时移到第二行。
-        if !isReply, badges.isEmpty, let time, !time.isEmpty {
-            author.append(NSAttributedString(string: (author.length == 0 ? "" : "  · ") + time,
-                                             attributes: [.font: authorFont, .foregroundColor: UIColor.secondaryLabel]))
-        }
         metadata.accessibilityLabel = nil
-        metadata.accessibilityValue = !isReply && badges.isEmpty ? time : nil
+        metadata.accessibilityValue = nil
         metadata.attributedText = author
         metadata.isHidden = author.length == 0
-        if hasAuthor, let authorRank {
-            levelBadge.configure(rank: authorRank, font: badgeFont)
-            levelBadge.isHidden = false
-        } else {
-            levelBadge.isHidden = true
-        }
+        applyLevelBadge(hasAuthor: hasAuthor, badgeFont: badgeFont)
+        configureSellerBadge(sellerBadge, hasAuthor: hasAuthor, badgeFont: badgeFont, onTap: onTapSellerBadge)
         posterBadge.font = badgeFont
         posterBadge.isHidden = !isPoster
         while badgeLabels.count < badges.count {
@@ -294,8 +299,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         floorNumber.font = small
         floorNumber.text = floor
         floorNumber.isHidden = floor?.isEmpty != false
-        let resolvedJoinText = authorJoinDateText ?? authorMetaText
-        applyTimestampAndAuthorMeta(time: time, authorJoinDateText: resolvedJoinText, isReply: isReply, hasBadges: !badges.isEmpty)
+        applyTimestamp(time: time)
         floorBadge.isHidden = !(isHot || isPinnedCopy) || floorNumber.isHidden
         floorBadge.image = UIImage(systemName: isPinnedCopy ? "pin.fill" : "flame.fill",
                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
@@ -305,7 +309,7 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         header.directionalLayoutMargins = .init(top: 0, leading: hasAuthor ? PostDetailContentLayout.avatarSize + PostDetailContentLayout.avatarSpacing : 0, bottom: 0, trailing: 0)
         wrapBadges(Array(badgeLabels.prefix(badges.count)))
         headerHeight.constant = !isReply && hasAuthor ? PostDetailContentLayout.avatarSize : 0
-        header.isHidden = !isReply && !hasAuthor && badges.isEmpty && metadata.isHidden
+        header.isHidden = !isReply && !hasAuthor && badges.isEmpty && metadata.isHidden && timestamp.isHidden
         separator.isHidden = !isReply
         heading.isHidden = isReply
         let titleFont = AppTypography.detailTitleFont()
@@ -325,58 +329,76 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         body.spacing = stack.spacing
     }
 
-    /// 异步拿到作者等级与注册时间后，就地刷新等级徽章与注册时间小字，避免整楼层闪烁重建。
+    /// 异步拿到作者等级与注册时间后，就地刷新等级微胶囊，注册时间默认保持折叠。
     func updateAuthorMeta(rank: Int?, joinDateText: String?) {
-        let hasAuthor = !metadata.isHidden
-        if hasAuthor, let rank {
-            levelBadge.configure(rank: rank, font: AppTypography.commentBadgeFont())
+        storedAuthorRank = rank
+        storedJoinDateText = joinDateText
+        applyLevelBadge(hasAuthor: !metadata.isHidden, badgeFont: AppTypography.commentBadgeFont())
+        wrapBadges(Array(badgeLabels.prefix(storedBadgeCount)))
+    }
+
+    /// 异步更新卖家标签胶囊。
+    func updateSellerBadge(_ badge: NodeSeekSellerDirectory.ResolvedBadge?, onTap: (() -> Void)?) {
+        configureSellerBadge(badge, hasAuthor: !metadata.isHidden, badgeFont: AppTypography.commentBadgeFont(), onTap: onTap)
+        wrapBadges(Array(badgeLabels.prefix(storedBadgeCount)))
+    }
+
+    private func applyLevelBadge(hasAuthor: Bool, badgeFont: UIFont) {
+        if hasAuthor, let rank = storedAuthorRank {
+            let trimmedJoin = storedJoinDateText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let validJoin = (trimmedJoin?.isEmpty == false) ? trimmedJoin : nil
+            levelBadge.configure(
+                rank: rank,
+                joinDateText: validJoin,
+                isExpanded: isJoinDateExpanded,
+                font: badgeFont
+            )
             levelBadge.isHidden = false
         } else {
             levelBadge.isHidden = true
         }
-        applyTimestampAndAuthorMeta(
-            time: storedTimeText,
-            authorJoinDateText: joinDateText,
-            isReply: storedIsReply,
-            hasBadges: storedHasBadges
-        )
-        wrapBadges(Array(badgeLabels.prefix(storedBadgeCount)))
     }
 
-    private func applyTimestampAndAuthorMeta(time: String?, authorJoinDateText: String?, isReply: Bool, hasBadges: Bool) {
+    private func configureSellerBadge(
+        _ badge: NodeSeekSellerDirectory.ResolvedBadge?,
+        hasAuthor: Bool,
+        badgeFont: UIFont,
+        onTap: (() -> Void)?
+    ) {
+        sellerBadgeButton.removeFromSuperview()
+        if hasAuthor, let badge {
+            sellerBadgeButton.configure(badge: badge, font: badgeFont)
+            sellerBadgeButton.onTap = onTap
+            sellerBadgeButton.isHidden = false
+        } else {
+            sellerBadgeButton.onTap = nil
+            sellerBadgeButton.isHidden = true
+        }
+    }
+
+    @objc func levelBadgeTapped() {
+        let trimmedJoin = storedJoinDateText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedJoin?.isEmpty == false else { return }
+        isJoinDateExpanded.toggle()
+        applyLevelBadge(hasAuthor: !metadata.isHidden, badgeFont: AppTypography.commentBadgeFont())
+        wrapBadges(Array(badgeLabels.prefix(storedBadgeCount)))
+        onJoinDateExpansionChange?(isJoinDateExpanded)
+    }
+
+    private func applyTimestamp(time: String?) {
         let small = AppTypography.commentMetadataFont()
         let monoSmall = AppTypography.monospacedDigitFont(exactPointSize: small.pointSize, weight: .regular)
-        let showsTimeHere = (isReply || hasBadges) && (time?.isEmpty == false)
-        let trimmedJoin = authorJoinDateText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasJoin = trimmedJoin?.isEmpty == false
-
-        guard showsTimeHere || hasJoin else {
+        let trimmedTime = time?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let trimmedTime, !trimmedTime.isEmpty else {
             timestamp.attributedText = nil
             timestamp.text = nil
             timestamp.isHidden = true
             return
         }
-
-        let composed = NSMutableAttributedString()
-        if showsTimeHere, let time {
-            composed.append(NSAttributedString(string: time, attributes: [
-                .font: small,
-                .foregroundColor: UIColor.secondaryLabel
-            ]))
-        }
-        if hasJoin, let trimmedJoin {
-            if composed.length > 0 {
-                composed.append(NSAttributedString(string: " · ", attributes: [
-                    .font: small,
-                    .foregroundColor: UIColor.tertiaryLabel
-                ]))
-            }
-            composed.append(NSAttributedString(string: trimmedJoin, attributes: [
-                .font: monoSmall,
-                .foregroundColor: UIColor.tertiaryLabel
-            ]))
-        }
-        timestamp.attributedText = composed
+        timestamp.attributedText = NSAttributedString(string: trimmedTime, attributes: [
+            .font: monoSmall,
+            .foregroundColor: UIColor.secondaryLabel
+        ])
         timestamp.isHidden = false
     }
 
@@ -423,9 +445,10 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         openThread?()
     }
 
-    /// 作者标签按作者栏实际宽度折行：第一行跟在作者名、楼主之后，右侧留出热评和楼层号。
+    /// 作者标签按作者栏实际宽度折行：第一行跟在作者名、等级、楼主之后，右侧留出热评和楼层号。
     private func wrapBadges(_ labels: [AuthorBadgeLabel]) {
         rulingButton.removeFromSuperview()
+        sellerBadgeButton.removeFromSuperview()
         rulingButton.updateSymbol(font: AppTypography.commentMetadataFont())
         // 作者栏与正文同在楼层内容区，左侧再让出头像；主楼正文不缩进，不能直接用正文宽度。
         let contentWidth = request.map { $0.appearance.width + textIndent } ?? stack.bounds.width
@@ -435,6 +458,16 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         var used = size(metadata) + size(levelBadge) + size(posterBadge) + size(floorBadge) + size(threadButton) + size(floorNumber)
         var lineHasContent = !metadata.isHidden || !levelBadge.isHidden || !posterBadge.isHidden
         var lines: [[UIView]] = [[]]
+        if !sellerBadgeButton.isHidden {
+            let w = ceil(sellerBadgeButton.intrinsicContentSize.width)
+            if lineHasContent, used + w > width {
+                lines.append([])
+                used = 0
+            }
+            lines[lines.count - 1].append(sellerBadgeButton)
+            used += w + spacing
+            lineHasContent = true
+        }
         var rulingPlaced = rulingButton.onTap == nil
         for label in labels {
             // 管理记录图标紧跟第一个可查询的标签，与它一起折行。
@@ -526,6 +559,8 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         // 只在 UIKit 命中当前楼层后扩大楼号热区，避免隐藏的热评拦截其他楼层的触摸。
         guard let hit = super.hitTest(point, with: event) else { return nil }
         if let ruling = rulingButton.expandedHit(point, in: self) { return ruling }
+        if let sellerHit = sellerBadgeButton.expandedHit(point, in: self) { return sellerHit }
+        if let levelHit = levelBadge.expandedHit(point, in: self) { return levelHit }
         if !signatureSectionView.isHidden {
             if !signatureCollapsedButton.isHidden {
                 let toggleRect = signatureCollapsedButton.convert(signatureCollapsedButton.bounds, to: self).insetBy(dx: -8, dy: -8)
@@ -702,11 +737,18 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
         AvatarImageLoader.shared.cancel(on: avatar)
         avatar.image = nil
         levelBadge.isHidden = true
+        sellerBadgeButton.isHidden = true
+        sellerBadgeButton.onTap = nil
+        sellerBadgeButton.removeFromSuperview()
         authorID = nil
         storedTimeText = nil
         storedIsReply = false
         storedHasBadges = false
         storedBadgeCount = 0
+        storedAuthorRank = nil
+        storedJoinDateText = nil
+        isJoinDateExpanded = false
+        onJoinDateExpansionChange = nil
         authorURL = nil
         authorName = ""
         openAuthor = nil
@@ -1010,10 +1052,11 @@ final class DetailFloorListCell: UICollectionViewCell, UIContextMenuInteractionD
     }
 }
 
-/// 作者等级微胶囊：按等级区分语义色（Lv0–1 暖橙提醒，Lv2–3 灰，Lv4–5 青蓝，Lv6+ 靛紫），自动适配深浅色模式。
+/// 作者等级微胶囊：按等级区分语义色（Lv0–1 暖橙提醒，Lv2–3 灰，Lv4–5 青蓝，Lv6+ 靛紫）；注册时间默认折叠，点击可就地展开为「LvX · 注册 YYYY-MM-DD」。
 final class AuthorLevelBadgeLabel: UILabel {
     private let insets = UIEdgeInsets(top: 1.5, left: 5.5, bottom: 1.5, right: 5.5)
     private var currentRank = 0
+    private(set) var canToggleJoinDate = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1026,12 +1069,29 @@ final class AuthorLevelBadgeLabel: UILabel {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(rank: Int, font: UIFont) {
+    func configure(rank: Int, joinDateText: String? = nil, isExpanded: Bool = false, font: UIFont) {
         currentRank = rank
-        text = "Lv\(rank)"
+        let trimmedJoin = joinDateText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        canToggleJoinDate = trimmedJoin?.isEmpty == false
+        if isExpanded, let trimmedJoin, !trimmedJoin.isEmpty {
+            text = "Lv\(rank) · \(trimmedJoin)"
+            accessibilityLabel = "等级 Lv\(rank)，\(trimmedJoin)"
+            accessibilityHint = "点击收起注册时间"
+        } else {
+            text = "Lv\(rank)"
+            accessibilityLabel = "等级 Lv\(rank)"
+            accessibilityHint = canToggleJoinDate ? "点击展开注册时间" : nil
+        }
+        accessibilityTraits = canToggleJoinDate ? .button : .staticText
         self.font = AppTypography.monospacedDigitFont(exactPointSize: font.pointSize, weight: .semibold)
-        accessibilityLabel = "等级 Lv\(rank)"
         applyColors()
+        invalidateIntrinsicContentSize()
+    }
+
+    func expandedHit(_ point: CGPoint, in coordinateView: UIView) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, canToggleJoinDate else { return nil }
+        let rect = convert(bounds, to: coordinateView).insetBy(dx: -6, dy: -8)
+        return rect.contains(point) ? self : nil
     }
 
     private func applyColors() {

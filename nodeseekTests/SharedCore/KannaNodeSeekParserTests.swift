@@ -994,6 +994,7 @@ struct KannaNodeSeekParserTests {
         #expect(detail.avatarURL?.path == "/avatar/34378.png")
         #expect(detail.authorProfileURL?.absoluteString == "https://www.nodeseek.com/space/34378#/general")
         #expect(detail.metadataText == "36min ago · 日常")
+        #expect(detail.detailedMetadataText == "2026-04-27 15:57:00 · 日常")
         #expect(detail.contentHTML.contains("cdn.nodeimage.com"))
         #expect(detail.contentHTML.contains("喊上你的五指小姐姐一起抢吧"))
         #expect(detail.comments.count == 10)

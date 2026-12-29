@@ -24,7 +24,16 @@ struct PostDetailHeaderContent: Equatable {
     let avatarURL: URL?
     let authorProfileURL: URL?
     let metadataText: String?
+    let detailedMetadataText: String?
     let contentHTML: String
+
+    /// 详情页优先展示精确到秒的发帖时间与版块（例如 `2026-12-28 14:32:10 · 日常`），未加载完成时回退摘要时间。
+    var displayMetadataText: String? {
+        if let detailed = detailedMetadataText?.trimmingCharacters(in: .whitespacesAndNewlines), !detailed.isEmpty {
+            return detailed
+        }
+        return metadataText
+    }
     let signatureHTML: String?
     /// 当前用户是楼主，主楼显示“编辑”。
     let isOwnPost: Bool
@@ -46,6 +55,7 @@ struct PostDetailHeaderContent: Equatable {
         avatarURL: URL?,
         authorProfileURL: URL? = nil,
         metadataText: String?,
+        detailedMetadataText: String? = nil,
         contentHTML: String = "",
         signatureHTML: String? = nil,
         requiredReadingLevel: Int? = nil,
@@ -69,6 +79,7 @@ struct PostDetailHeaderContent: Equatable {
         self.avatarURL = avatarURL
         self.authorProfileURL = authorProfileURL
         self.metadataText = metadataText
+        self.detailedMetadataText = detailedMetadataText
         self.contentHTML = contentHTML
         self.signatureHTML = signatureHTML
         self.likeCount = likeCount
@@ -109,6 +120,7 @@ struct PostDetailHeaderContent: Equatable {
             avatarURL: detail.avatarURL ?? fallback?.avatarURL,
             authorProfileURL: detail.authorProfileURL ?? fallback?.authorProfileURL,
             metadataText: detail.metadataText ?? fallback?.metadataText,
+            detailedMetadataText: detail.detailedMetadataText ?? fallback?.detailedMetadataText,
             contentHTML: detail.contentHTML,
             signatureHTML: detail.signatureHTML,
             requiredReadingLevel: detail.requiredReadingLevel,

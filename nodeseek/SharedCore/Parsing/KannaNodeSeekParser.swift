@@ -368,8 +368,13 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
         }.flatMap { URL(string: $0, relativeTo: baseURL)?.absoluteURL }
         let authorProfileURL = bodyItem.flatMap { parseUserProfileURL(in: $0) } ?? owner?.profileURL
         let createdAtText = bodyItem.flatMap { firstText(in: $0, xpaths: [XPathRules.contentCreatedAt]) }
+        let createdAtTitleText = bodyItem.flatMap { parseExactCreatedAtText(in: $0) }
         let categoryText = bodyItem.flatMap { firstText(in: $0, xpaths: [XPathRules.contentCategory]) }
         let metadataText = [createdAtText, categoryText].compactMap(\.self).joined(separator: " · ").trimmedNonEmpty
+        let detailedMetadataText = [createdAtTitleText ?? createdAtText, categoryText]
+            .compactMap(\.self)
+            .joined(separator: " · ")
+            .trimmedNonEmpty
         let contentHTML = postDetailContentHTML(bodyItem: bodyItem, document: document)
         let signatureHTML = contentSignatureHTML(in: bodyItem)
         let requiredReadingLevel = document
@@ -425,6 +430,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             avatarURL: avatarURL,
             authorProfileURL: authorProfileURL,
             metadataText: metadataText,
+            detailedMetadataText: detailedMetadataText,
             contentHTML: contentHTML,
             visibleMarkdown: visibleMarkdown(in: bodyItem, sources: commentSources, pageRestricted: restrictedNotice != nil),
             signatureHTML: signatureHTML,
@@ -794,11 +800,7 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             authorBadgeTexts: parseAuthorBadgeTexts(in: item),
             floorText: firstText(in: item, xpaths: [XPathRules.contentFloor]),
             createdAtText: firstText(in: item, xpaths: [XPathRules.contentCreatedAt]),
-            createdAtTitleText: firstAttribute(
-                in: item,
-                xpaths: [XPathRules.contentCreatedAt],
-                attribute: "title"
-            ),
+            createdAtTitleText: parseExactCreatedAtText(in: item),
             contentHTML: restrictedNotice ?? visibleArticleHTML(in: item) ?? "",
             signatureHTML: contentSignatureHTML(in: item),
             isPinnedCopy: isPinnedCopy,
@@ -814,6 +816,24 @@ nonisolated struct KannaNodeSeekParser: NodeSeekParser {
             hasVisibleMarkdown: visibleSource != nil,
             editedAtTitleText: commentSources[id]?.editedAtText
         )
+    }
+
+    private func parseExactCreatedAtText(in item: Kanna.XMLElement) -> String? {
+        if let title = firstAttribute(in: item, xpaths: [XPathRules.contentCreatedAt], attribute: "title") {
+            return title
+        }
+        guard let iso = firstAttribute(in: item, xpaths: [XPathRules.contentCreatedAt], attribute: "datetime") else {
+            return nil
+        }
+        let parsed = (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(iso))
+            ?? (try? Date.ISO8601FormatStyle().parse(iso))
+        guard let date = parsed else { return nil }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
     }
 
     private func parseAuthorBadgeTexts(in item: Kanna.XMLElement) -> [String] {
